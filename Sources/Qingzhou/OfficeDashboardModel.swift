@@ -42,14 +42,18 @@ extension AppModel {
     func requestProfileChange(_ id:UUID) async {
         guard !locked,id != currentProfileID,let destination=profiles.first(where:{$0.id==id}) else{return}
         let next=destination.configuration
-        let rows=["接管："+state.captureMode.label+" → "+next.captureMode.label,
+        let currentDNS = state.dnsPreference == .system ? "原系统" : "代理 HTTPS"
+        let nextDNS = next.dnsPreference == .system ? "原系统" : "代理 HTTPS"
+        let currentDomains = state.protectedDomains.isEmpty ? "未配置" : state.protectedDomains.prefix(8).joined(separator: ", ")
+        let nextDomains = next.protectedDomains.isEmpty ? "未配置" : next.protectedDomains.prefix(8).joined(separator: ", ")
+        let rows: [String] = ["接管："+state.captureMode.label+" → "+next.captureMode.label,
                   "分流："+state.mode.label+" → "+next.mode.label,
-                  "DNS："+(state.dnsPreference == .system ? "原系统":"代理 HTTPS")+" → "+(next.dnsPreference == .system ? "原系统":"代理 HTTPS"),
+                  "DNS：\(currentDNS) → \(nextDNS)",
                   "策略："+state.label(state.activePolicy)+" → "+next.label(next.activePolicy),
                   "节点：\(state.nodes.count) → \(next.nodes.count)；规则：\(state.rules.count) → \(next.rules.count)",
-                  "内网域名："+(state.protectedDomains.isEmpty ? "未配置":state.protectedDomains.prefix(8).joined(separator:", "))+" → "+(next.protectedDomains.isEmpty ? "未配置":next.protectedDomains.prefix(8).joined(separator:", ")),
+                  "内网域名：\(currentDomains) → \(nextDomains)",
                   "内网保护：\(state.protectedDomains.count) → \(next.protectedDomains.count)；绕行项：\(state.enabledBypasses.count) → \(next.enabledBypasses.count)",
-                  "常用目标：\((state.savedDiagnosticTargets ?? []).count) → \((next.savedDiagnosticTargets ?? []).count)"]
+                  "常用目标：\(state.savedDiagnosticTargets?.count ?? 0) → \(next.savedDiagnosticTargets?.count ?? 0)"]
         let alert=NSAlert();alert.messageText="切换到“"+destination.name+"”？"
         alert.informativeText=(rows+[connection == .connected ? "将重新连接；失败时恢复原配置。":"当前未连接；切换配置不会自动连接。"]).joined(separator:"\n")
         alert.addButton(withTitle:"取消");alert.addButton(withTitle:connection == .connected ? "应用并重连":"切换配置")
