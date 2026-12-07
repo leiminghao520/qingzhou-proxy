@@ -37,7 +37,18 @@ public enum ConfigBuilder {
         switch node.kind {
         case .hysteria2:
             o["password"] = secret
-            if let ports = p["mport"] { o.removeValue(forKey: "server_port"); o["server_ports"] = ports.components(separatedBy: ",").map { $0.contains("-") ? $0.replacingOccurrences(of: "-", with: ":") : $0 + ":" + $0 } }
+            if let ports = p["mport"] {
+                o.removeValue(forKey: "server_port")
+                o["server_ports"] = ports.components(separatedBy: ",").map { $0.contains("-") ? $0.replacingOccurrences(of: "-", with: ":") : $0 + ":" + $0 }
+                // 启用端口跳跃时默认采用 60s–180s 随机间隔，降低固定 30s 跳端口触发 ECMP 重哈希与卡顿的概率。
+                if let hopMin = p["hop_interval"] {
+                    o["hop_interval"] = hopMin
+                    if let hopMax = p["hop_interval_max"] { o["hop_interval_max"] = hopMax }
+                } else {
+                    o["hop_interval"] = "60s"
+                    o["hop_interval_max"] = "180s"
+                }
+            }
             if p["obfs"] != nil { o["obfs"] = ["type":"salamander","password":try credentials.get(node.credentialRef + ".obfs")] }
             for (key,target) in [("upmbps","up_mbps"),("downmbps","down_mbps")] { if let value = p[key], let n = Int(value) { o[target] = n } }
         case .shadowsocks: o["method"] = p["method"]; o["password"] = secret

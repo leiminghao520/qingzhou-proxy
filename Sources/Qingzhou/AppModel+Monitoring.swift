@@ -6,7 +6,7 @@ import QingzhouKit
 
 extension AppModel {
     func startTelemetry(_ client:CoreAPIClient,profileID:UUID?) {
-        stopTelemetry();history.begin();healthFailures=HealthFailureCounter();exitHealth=ExitHealthTracker();lastAutomaticRefresh = .distantPast;rateHistory=[];trafficByNode=[:];trafficByTarget=[:];observedConnections=[:];fallbackStates=[:];failedHealthCycles=0;api=client;let token=UUID();epoch=token;monitor=RuntimeMonitorState();monitor.active=true
+        stopTelemetry();history.begin();healthFailures=HealthFailureCounter();exitHealth=ExitHealthTracker();hy2TimeoutReset=Hysteria2TimeoutResetTracker();lastAutomaticRefresh = .distantPast;rateHistory=[];trafficByNode=[:];trafficByTarget=[:];observedConnections=[:];fallbackStates=[:];failedHealthCycles=0;api=client;let token=UUID();epoch=token;monitor=RuntimeMonitorState();monitor.active=true
         healthTask=Task{[weak self] in while !Task.isCancelled {
             if let self,self.epoch==token,!self.locked,!self.healthChecking {self.scheduleHealthRefresh(delay:0,reason:"周期检查")}
             try? await Task.sleep(nanoseconds:self?.usesAutomaticExit()==true ? 15_000_000_000:60_000_000_000)

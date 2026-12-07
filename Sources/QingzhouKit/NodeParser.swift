@@ -38,7 +38,7 @@ public enum NodeParser {
         var p: [String:String] = [:]
         let allowed: Set<String>
         switch kind {
-        case .hysteria2: allowed = ["sni","peer","insecure","allowInsecure","obfs","obfs-password","mport","upmbps","downmbps","alpn"]
+        case .hysteria2: allowed = ["sni","peer","insecure","allowInsecure","obfs","obfs-password","mport","upmbps","downmbps","alpn","hop_interval","hop_interval_max"]
         case .shadowsocks: allowed = []
         case .trojan: allowed = ["sni","peer","insecure","allowInsecure","security","type","alpn"]
         case .vless: allowed = ["sni","peer","insecure","allowInsecure","security","type","path","host","flow","pbk","sid","fp","alpn","encryption"]
@@ -70,6 +70,16 @@ public enum NodeParser {
             guard p["obfs"] == nil || p["obfs"] == "salamander" else { throw ProxyError("仅支持 salamander 混淆") }
             guard (p["obfs"] != nil) == (obfs != nil) else { throw ProxyError("混淆类型和密码必须同时提供") }
             if let range = p["mport"] { try validatePorts(range) }
+            for key in ["hop_interval","hop_interval_max"] {
+                if let value = p[key] { p[key] = try validateHopInterval(value) }
+            }
+            if p["hop_interval_max"] != nil && p["hop_interval"] == nil {
+                throw ProxyError("设置 hop_interval_max 时需同时提供 hop_interval")
+            }
+            if let minRaw = p["hop_interval"], let maxRaw = p["hop_interval_max"],
+               let minSec = parseHopSeconds(minRaw), let maxSec = parseHopSeconds(maxRaw), minSec > maxSec {
+                throw ProxyError("端口跳跃最小间隔不能大于最大间隔")
+            }
             for key in ["upmbps","downmbps"] { if let value = p[key] { guard let n = Int(value), n > 0, n <= 100000 else { throw ProxyError("带宽参数无效") } } }
         }
         if kind == .trojan {
@@ -97,5 +107,18 @@ public enum NodeParser {
             guard (1...2).contains(parts.count), let first = Int(parts[0]), (1...65535).contains(first) else { throw ProxyError("端口范围无效") }
             if parts.count == 2 { guard let end = Int(parts[1]), (first...65535).contains(end) else { throw ProxyError("端口范围无效") } }
         }
+    }
+    private static func parseHopSeconds(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasSuffix("s") ? String(trimmed.dropLast()) : trimmed
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let seconds = Int(digits) else { return nil }
+        return seconds
+    }
+    // 校验端口跳跃间隔（5–3600 秒），统一规范化为 "<秒数>s"。
+    public static func validateHopInterval(_ raw: String) throws -> String {
+        guard let seconds = parseHopSeconds(raw), (5...3600).contains(seconds) else {
+            throw ProxyError("端口跳跃间隔须为 5–3600 秒")
+        }
+        return "\(seconds)s"
     }
 }

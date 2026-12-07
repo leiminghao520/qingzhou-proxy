@@ -8,11 +8,47 @@ import yaml
 from vless import uri as vless_uri
 
 
-def _hy2_uri(username, server, port, password, sni, label):
+_PORT_RANGE = re.compile(r"^\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*$")
+
+
+def hy2_tuning(ports="", up_mbps="", down_mbps=""):
+    """校验 HY2 传输调优参数；全部为空返回 None，表示订阅输出保持原样。"""
+    ports = (ports or "").strip()
+    up_mbps = str(up_mbps or "").strip()
+    down_mbps = str(down_mbps or "").strip()
+    if not (ports or up_mbps or down_mbps):
+        return None
+    if ports:
+        if not _PORT_RANGE.match(ports):
+            raise ValueError("HY2_HOP_PORTS 格式无效")
+        for part in ports.split(","):
+            start, _, end = part.partition("-")
+            low, high = int(start), int(end or start)
+            if not (1 <= low <= high <= 65535):
+                raise ValueError("HY2_HOP_PORTS 端口超出范围")
+    values = {}
+    for key, value in (("up", up_mbps), ("down", down_mbps)):
+        if value:
+            if not value.isdigit() or not (1 <= int(value) <= 100000):
+                raise ValueError("HY2 带宽必须是 1-100000 的整数 Mbps")
+            values[key] = int(value)
+    return {"ports": ports or None, "up": values.get("up"), "down": values.get("down")}
+
+
+def _hy2_uri(username, server, port, password, sni, label, tuning=None):
     auth = f"{username}:{password}"
+    # 端口跳跃与带宽沿用常见客户端（含汐航）识别的 mport/upmbps/downmbps 参数。
+    extra = ""
+    if tuning:
+        if tuning.get("ports"):
+            extra += f"&mport={quote(tuning['ports'], safe=',')}"
+        if tuning.get("up"):
+            extra += f"&upmbps={tuning['up']}"
+        if tuning.get("down"):
+            extra += f"&downmbps={tuning['down']}"
     return (
         f"hysteria2://{quote(auth, safe='')}@{server}:{int(port)}/"
-        f"?sni={quote(sni, safe='')}#{quote(label, safe='')}"
+        f"?sni={quote(sni, safe='')}{extra}#{quote(label, safe='')}"
     )
 
 
@@ -26,7 +62,7 @@ def _shadowrocket_config(server, port, auth, sni, label):
             "[General]",
             "ipv6 = false",
             "dns-server = 223.5.5.5, 119.29.29.29",
-            "fallback-dns-server = 1.1.1.1, 8.8.8.8",
+            "fallback-dns-server = 8.8.8.8, 1.1.1.1",
             "bypass-system = true",
             "skip-proxy = 127.0.0.1, localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
             "",
@@ -48,7 +84,7 @@ def _shadowrocket_config(server, port, auth, sni, label):
     )
 
 
-def _mihomo_config(server, port, auth, sni, label):
+def _mihomo_config(server, port, auth, sni, label, tuning=None):
     config = {
         "mixed-port": 7890,
         "allow-lan": False,
@@ -69,8 +105,8 @@ def _mihomo_config(server, port, auth, sni, label):
                 "https://doh.pub/dns-query",
             ],
             "fallback": [
-                "https://1.1.1.1/dns-query#PROXY",
                 "https://8.8.8.8/dns-query#PROXY",
+                "https://1.1.1.1/dns-query#PROXY",
             ],
             "proxy-server-nameserver": [
                 "https://dns.alidns.com/dns-query",
@@ -114,10 +150,19 @@ def _mihomo_config(server, port, auth, sni, label):
             "MATCH,PROXY",
         ],
     }
+    if tuning:
+        # Mihomo：ports 为跳跃端口列表，up/down 启用 Brutal 拥塞控制。
+        proxy = config["proxies"][0]
+        if tuning.get("ports"):
+            proxy["ports"] = tuning["ports"]
+        if tuning.get("up"):
+            proxy["up"] = f"{tuning['up']} Mbps"
+        if tuning.get("down"):
+            proxy["down"] = f"{tuning['down']} Mbps"
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
 
 
-def _sing_box_config(server, port, auth, sni, label):
+def _sing_box_config(server, port, auth, sni, label, tuning=None):
     config = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
@@ -131,9 +176,9 @@ def _sing_box_config(server, port, auth, sni, label):
                 {
                     "type": "tls",
                     "tag": "dns-global",
-                    "server": "1.1.1.1",
+                    "server": "8.8.8.8",
                     "server_port": 853,
-                    "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
+                    "tls": {"enabled": True, "server_name": "dns.google"},
                     "detour": "proxy",
                 },
             ],
@@ -200,10 +245,23 @@ def _sing_box_config(server, port, auth, sni, label):
         },
         "experimental": {"cache_file": {"enabled": True}},
     }
+    if tuning:
+        # sing-box：server_ports 与 server_port 冲突，设置跳跃端口时移除单端口。
+        outbound = config["outbounds"][0]
+        if tuning.get("ports"):
+            outbound.pop("server_port")
+            outbound["server_ports"] = [part.replace("-", ":") if "-" in part else f"{part}:{part}"
+                                        for part in tuning["ports"].split(",")]
+            outbound["hop_interval"] = "60s"
+            outbound["hop_interval_max"] = "180s"
+        if tuning.get("up"):
+            outbound["up_mbps"] = tuning["up"]
+        if tuning.get("down"):
+            outbound["down_mbps"] = tuning["down"]
     return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
 
 
-def _qingzhou_config(username, server, port, password, sni, label):
+def _qingzhou_config(username, server, port, password, sni, label, tuning=None):
     # 规则模板只包含配置和资产，设备密码在受令牌保护的订阅响应中动态生成。
     path = Path(__file__).resolve().with_name("qingzhou-default.json")
     content = path.read_bytes()
@@ -218,12 +276,12 @@ def _qingzhou_config(username, server, port, password, sni, label):
         "name": "轻舟 VPS 完整配置",
         "revision": hashlib.sha256(configuration.encode("utf-8")).hexdigest(),
         "configurationJSON": configuration,
-        "nodes": [_hy2_uri(username, server, port, password, sni, label)],
+        "nodes": [_hy2_uri(username, server, port, password, sni, label, tuning)],
     }, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None, vless=None):
-    body = _render_subscription(kind, username, server, port, password, tls_sni, display_name)
+def render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None, vless=None, tuning=None):
+    body = _render_subscription(kind, username, server, port, password, tls_sni, display_name, tuning)
     if vless is None:
         return body
     if kind in ('hy2', 'shadowrocket'):
@@ -259,20 +317,20 @@ def render_subscription(kind, username, server, port, password, tls_sni=None, di
     return re.sub(r'^(PROXY = select, .+)$', lambda match: match[1] + ', ' + name, body, count=1, flags=re.MULTILINE)
 
 
-def _render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None):
+def _render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None, tuning=None):
     sni = tls_sni or server
     label = display_name or username
     auth = f"{username}:{password}"
     if kind == "qingzhou":
-        return _qingzhou_config(username, server, port, password, sni, label)
+        return _qingzhou_config(username, server, port, password, sni, label, tuning)
     if kind == "hy2":
-        return _hy2_uri(username, server, port, password, sni, label) + "\n"
+        return _hy2_uri(username, server, port, password, sni, label, tuning) + "\n"
     if kind == "shadowrocket":
-        return _hy2_uri(username, server, port, password, sni, label) + "\n"
+        return _hy2_uri(username, server, port, password, sni, label, tuning) + "\n"
     if kind == "shadowrocket-full":
         return _shadowrocket_config(server, port, auth, sni, label)
     if kind == "mihomo":
-        return _mihomo_config(server, port, auth, sni, label)
+        return _mihomo_config(server, port, auth, sni, label, tuning)
     if kind == "sing-box":
-        return _sing_box_config(server, port, auth, sni, label)
+        return _sing_box_config(server, port, auth, sni, label, tuning)
     raise ValueError("unsupported subscription format")

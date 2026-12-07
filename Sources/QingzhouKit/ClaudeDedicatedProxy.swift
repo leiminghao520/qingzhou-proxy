@@ -23,7 +23,7 @@ public enum ClaudeDedicatedProxy {
             "log": ["disabled": true],
             "inbounds": [["type": "mixed", "tag": "claude-local", "listen": "127.0.0.1", "listen_port": port, "set_system_proxy": false]],
             "outbounds": [outbound],
-            "dns": ["servers": [["type": "https", "tag": "claude-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": "claude-fixed", "tls": ["enabled": true, "server_name": "cloudflare-dns.com"]]], "final": "claude-dns"],
+            "dns": ["servers": [["type": "https", "tag": "claude-dns", "server": "8.8.8.8", "path": "/dns-query", "detour": "claude-fixed", "tls": ["enabled": true, "server_name": "dns.google"]]], "final": "claude-dns"],
             "route": ["default_domain_resolver": "claude-dns", "final": "claude-fixed", "rules": [["protocol": "dns", "action": "hijack-dns"]]]
         ]
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted])

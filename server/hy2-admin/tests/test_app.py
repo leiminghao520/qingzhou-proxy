@@ -326,9 +326,9 @@ def test_subscription_output_snapshots():
     expected = {
         'hy2': 'c547f3ea07cf643ffc897681f70c63a84b8d1ae0b9f14ed2554ecb8f3d9e8177',
         'shadowrocket': 'c547f3ea07cf643ffc897681f70c63a84b8d1ae0b9f14ed2554ecb8f3d9e8177',
-        'shadowrocket-full': '2d7103cc2c1db431e098cc79b45b070ff35dce7471f0c935e3c84987e6f05367',
-        'mihomo': 'ddbc4cadf7f2c5fc63ea89d987757f9acb38f556d61ccd0ed8d57f817fa5c020',
-        'sing-box': 'e6891c18a78cb47edc144671a58520ab4691d3455da9f7e81a0903210b7729bc',
+        'shadowrocket-full': '318b40d79ca0aab63bcab273619a3baa0956ce5a827b38a3cda5de61924fc1d2',
+        'mihomo': 'a6694a2ee6485bc538ef912153bdef820c68429614730c525597a3b9f0519260',
+        'sing-box': 'ee9ef7fa593aafb2ca0298e268d69101bd305070bc38d0d1e84fb6022803cff8',
     }
     for kind, digest in expected.items():
         body = render_subscription(

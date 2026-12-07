@@ -76,7 +76,7 @@ extension AppModel {
                 self.errorMessage=uncertain ? nil:status.label
                 self.recoveryFinishTask=Task { @MainActor [weak self] in await self?.finishRoutineRecovery(status,epoch:token) }
             }
-            if status.phase == .recovered {self.routineRecovery=false;self.wakeIntent=nil;self.networkWaiting=false;self.networkReleased=false;self.coreFailed=false;self.helperFailureReason=nil;self.failedHealthCycles=0;self.healthFailures=HealthFailureCounter();self.exitHealth=ExitHealthTracker()}
+            if status.phase == .recovered {self.routineRecovery=false;self.wakeIntent=nil;self.networkWaiting=false;self.networkReleased=false;self.coreFailed=false;self.helperFailureReason=nil;self.failedHealthCycles=0;self.healthFailures=HealthFailureCounter();self.exitHealth=ExitHealthTracker();self.hy2TimeoutReset=Hysteria2TimeoutResetTracker()}
         }
         var recoveryToken:UUID?
         wakeRecovery.start(id:intent.id,stableDelay:healthPower.remaining(uptime:healthPowerUptime()),maxRebuildAttempts:3,isCurrent:{ [weak self] in

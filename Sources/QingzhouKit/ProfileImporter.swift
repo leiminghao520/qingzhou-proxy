@@ -105,9 +105,16 @@ public enum ProfileImporter {
         if let alpn=p["alpn"] as? [String] {params["alpn"]=alpn.joined(separator:",")}
         switch type {
         case "hysteria2":
-            allowed.formUnion(["password","sni","skip-cert-verify","alpn","obfs","obfs-password","ports","up","down"]);user=try string("password")
+            allowed.formUnion(["password","sni","skip-cert-verify","alpn","obfs","obfs-password","ports","up","down","hop-interval","hop-interval-max"]);user=try string("password")
             for key in ["obfs","obfs-password"] {if let value=p[key] as? String {params[key]=value}}
             if let ports=p["ports"] as? String {params["mport"]=ports}
+            for (key,target) in [("hop-interval","hop_interval"),("hop-interval-max","hop_interval_max")] {
+                if let value=p[key] {
+                    if let num=value as? NSNumber,CFGetTypeID(num)==CFBooleanGetTypeID() {throw ProxyError(key+" 不能为布尔值")}
+                    guard value is String || value is NSNumber else {throw ProxyError(key+" 必须为字符串或整数")}
+                    params[target]=String(describing:value).trimmingCharacters(in:.whitespaces)
+                }
+            }
             for (key,target) in [("up","upmbps"),("down","downmbps")] {if let value=p[key] {let text=String(describing:value).replacingOccurrences(of:"Mbps",with:"",options:.caseInsensitive).trimmingCharacters(in:.whitespaces);guard Int(text) != nil else {throw ProxyError("Hysteria2 带宽参数不支持")};params[target]=text}}
         case "ss":scheme="ss";allowed.formUnion(["cipher","password"]);user=try string("cipher");password=try string("password")
         case "trojan":allowed.formUnion(["password","sni","skip-cert-verify","alpn","network"]);user=try string("password");if let network=p["network"] as? String {params["type"]=network}

@@ -11,7 +11,8 @@ public enum NetworkPolicy {
         let family=state.effectiveAddressFamilyPolicy
         var local:[String:Any]=["type":"local","tag":"local"]
         if let resolver=originalDNS?.first {local=["type":"udp","tag":"local","server":resolver]}
-        let remote:[String:Any]=["type":"https","tag":"remote","server":"1.1.1.1","path":"/dns-query","tls":["enabled":true,"server_name":"cloudflare-dns.com"],"detour":"proxy"]
+        // 使用低延迟公共 DoH（Google 8.8.8.8），避免新加坡 VPS 访问 Cloudflare 1.1.1.1 绕路放大延迟。
+        let remote:[String:Any]=["type":"https","tag":"remote","server":"8.8.8.8","path":"/dns-query","tls":["enabled":true,"server_name":"dns.google"],"detour":"proxy"]
         var dnsRules:[[String:Any]]=[["clash_mode":"direct","action":"route","server":"local"],["domain_suffix":state.bypassDomains+["local"],"action":"route","server":"local"],["domain_regex":["^[^.]+$"],"action":"route","server":"local"],["domain":["localhost"]+state.nodes.map(\.server),"action":"route","server":"local"]]
         if !state.bypassExactDomains.isEmpty {dnsRules.insert(["domain":state.bypassExactDomains,"action":"route","server":"local"],at:0)}
         let rows=state.rules.map{($0,nil as PolicyReference?)}+state.remoteRules.flatMap{source in source.rules.map{($0,source.target as PolicyReference?)}}

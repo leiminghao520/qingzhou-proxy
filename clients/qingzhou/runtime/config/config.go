@@ -549,7 +549,7 @@ func Build(r Request, control Control) ([]byte, error) {
 	servers := []any{map[string]any{"type": "local", "tag": "local"}}
 	dnsFinal := "local"
 	if r.DNS == "httpsProxy" {
-		servers = append(servers, map[string]any{"type": "https", "tag": "remote", "server": "1.1.1.1", "path": "/dns-query", "tls": map[string]any{"enabled": true, "server_name": "cloudflare-dns.com"}, "detour": "proxy"})
+		servers = append(servers, map[string]any{"type": "https", "tag": "remote", "server": "8.8.8.8", "path": "/dns-query", "tls": map[string]any{"enabled": true, "server_name": "dns.google"}, "detour": "proxy"})
 		dnsFinal = "remote"
 	}
 	dnsRules := []any{}

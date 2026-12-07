@@ -131,15 +131,15 @@ extension AppModel {
             try store.commit(tx)
             state = store.state
             verifiedSelectionTag = wasConnected && verification == .verified && currentGroup == nil && { if case .node = ref { return true }; return false }() ? ref.tag : nil
-            healthFailures = HealthFailureCounter(); exitHealth = ExitHealthTracker(); failedHealthCycles = 0
+            healthFailures = HealthFailureCounter(); exitHealth = ExitHealthTracker(); hy2TimeoutReset = Hysteria2TimeoutResetTracker(); failedHealthCycles = 0
             if verifiedSelectionTag != nil { healthRefreshPending = false }
             selectionStatus?.phase = verification == .verified ? .succeeded : .unconfirmed
             selectionStatus?.networkUncertain = verification == .unconfirmed
             selectionStatus?.message = !wasConnected ? "已选择 \(name)，点击连接即可使用" : verification == .verified ? "已切换到 \(name)；已有连接继续使用原路径，失败请求可能需要重试" : "已选择 \(name)，网络尚未确认，正在后台复查"
             recordEvent(.node, .changed, .nodeSelected)
             log(selectionStatus?.message ?? "线路已选择")
-            // 仅当切离的旧节点是异常/测速失败的 Hysteria2 时，自动清理其残留连接以便单 QUIC 会话尽快释放重建。
-            if wasConnected, verification == .verified, let client,
+            // 仅当切离的旧节点是异常/测速失败的 Hysteria2 且新线路未明确失败时，自动清理其残留连接以便单 QUIC 会话尽快释放重建。
+            if wasConnected, NodeConnectionResetPolicy.shouldResetStaleHysteria2(after: verification), let client,
                let staleID = NodeConnectionResetPolicy.staleHysteria2NodeToReset(
                    previous: old,
                    next: ref,
@@ -153,6 +153,9 @@ extension AppModel {
                     telemetryRefreshRequested = true
                     connectionRefreshSignal.wake()
                     log("已自动清理异常 HY2 节点 \(staleName) 的 \(closed) 条残留连接，便于会话重建")
+                    if verification == .unconfirmed {
+                        scheduleHealthRefresh(delay: 1_500_000_000, reason: "清理旧 HY2 连接后复查")
+                    }
                 }
             }
         } catch {

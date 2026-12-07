@@ -154,16 +154,27 @@ public actor CoreAPIClient {
             return .failure(failures.compactMap { $0 })
         }
     }
-    public func probe(_ nodeID:UUID) async -> ProbeStatus {
+    // 返回健康状态与是否由节点通道超时导致，供连续超时重置策略使用而不改变原有 ProbeStatus 契约。
+    public func probeDetailed(_ nodeID:UUID) async -> (status:ProbeStatus,timedOut:Bool) {
         switch await measureNode(nodeID) {
-        case .success: return Task.isCancelled ? .unknown : .available
+        case .success: return (Task.isCancelled ? .unknown : .available, false)
         case .failure(let failures):
-            guard !Task.isCancelled, failures.count == 2,
-                  failures.allSatisfy({ $0 == "节点通道" }) else { return .unknown }
-            // 两个目标都失败后独立核对控制接口，避免核心退出被误判为节点故障。
-            do { _ = try await proxies(); return Task.isCancelled ? .unknown : .unavailable }
-            catch { return .unknown }
+            guard !Task.isCancelled, failures.count == 2 else { return (.unknown, false) }
+            let allNodeChannel = failures.allSatisfy { $0 == "节点通道" }
+            let allTimeoutOrChannel = failures.allSatisfy { $0 == "超时" || $0 == "节点通道" } && failures.contains("超时")
+            guard allNodeChannel || allTimeoutOrChannel else { return (.unknown, false) }
+            // 两个目标都失败后独立核对控制接口，避免核心退出被误判为节点或超时故障。
+            do {
+                _ = try await proxies()
+                guard !Task.isCancelled else { return (.unknown, false) }
+                return allNodeChannel ? (.unavailable, false) : (.unknown, true)
+            } catch {
+                return (.unknown, false)
+            }
         }
+    }
+    public func probe(_ nodeID:UUID) async -> ProbeStatus {
+        await probeDetailed(nodeID).status
     }
     public func initializeFallback(_ group:PolicyGroup) async throws -> UUID? {
         guard group.kind == .fallback else{return nil}
@@ -248,6 +259,10 @@ public actor CoreAPIClient {
 }
 
 public enum NodeConnectionResetPolicy {
+    // 切离异常 HY2 后，只要新线路未明确失败（含已确认与待复查），都应立即清理旧 HY2 残留连接。
+    public static func shouldResetStaleHysteria2(after verification: SelectionVerification) -> Bool {
+        verification != .failed
+    }
     // 切离处于异常或测速失败状态的 Hysteria2 节点时，清理其残留连接以便单 QUIC 会话尽快释放重建。
     public static func staleHysteria2NodeToReset(
         previous: PolicyReference?,
@@ -262,5 +277,35 @@ public enum NodeConnectionResetPolicy {
               node.kind == .hysteria2,
               previousHealth == .unhealthy || previousNodeFailed else { return nil }
         return previousID
+    }
+}
+
+// 跟踪 Hysteria2 节点连续超时状态，仅在达到阈值且冷却期满后触发一次残留连接重置。
+public struct Hysteria2TimeoutResetTracker: Sendable {
+    public let threshold: Int
+    public let cooldown: TimeInterval
+    private var counts: [UUID: Int] = [:]
+    private var lastResetAt: [UUID: Date] = [:]
+    public init(threshold: Int = 2, cooldown: TimeInterval = 120) {
+        self.threshold = max(1, threshold)
+        self.cooldown = max(0, cooldown)
+    }
+    public mutating func update(_ id: UUID, timedOut: Bool, now: Date) -> Bool {
+        guard timedOut else { counts[id] = 0; return false }
+        let count = (counts[id] ?? 0) + 1
+        counts[id] = count
+        guard count >= threshold else { return false }
+        if let last = lastResetAt[id], now.timeIntervalSince(last) < cooldown { return false }
+        counts[id] = 0
+        lastResetAt[id] = now
+        return true
+    }
+    public mutating func retain(_ ids: Set<UUID>) {
+        counts = counts.filter { ids.contains($0.key) }
+        lastResetAt = lastResetAt.filter { ids.contains($0.key) }
+    }
+    public mutating func reset(_ id: UUID) {
+        counts.removeValue(forKey: id)
+        lastResetAt.removeValue(forKey: id)
     }
 }

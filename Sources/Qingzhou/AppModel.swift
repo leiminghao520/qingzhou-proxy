@@ -149,6 +149,7 @@ import QingzhouKit
     var failedHealthCycles=0
     var healthFailures=HealthFailureCounter()
     var exitHealth=ExitHealthTracker()
+    var hy2TimeoutReset=Hysteria2TimeoutResetTracker()
     @Published var recoveryPending=false
     @Published var loadingFailed=false
     var uploadRate:Int64 {get{trafficDisplay.sample.upload}set{trafficDisplay.sample.upload=newValue}}
@@ -739,7 +740,7 @@ import QingzhouKit
         guard healthPower.receive(event,uptime:healthPowerUptime()) else{return}
         if healthPower.suspended {wakeRecovery.cancel()}
         cancelHealthRefresh()
-        failedHealthCycles=0;healthFailures=HealthFailureCounter();fallbackStates=[:]
+        failedHealthCycles=0;healthFailures=HealthFailureCounter();hy2TimeoutReset=Hysteria2TimeoutResetTracker();fallbackStates=[:]
         latencyInvalidatedAt=Date()
         guard connection == .connected || wakeIntent != nil else{return}
         connectivityResults=ConnectivityResult.pending
@@ -815,8 +816,8 @@ import QingzhouKit
         await refreshAutomaticIfNeeded(client,token:token)
         guard epoch==token,!Task.isCancelled,!locked,healthResultIsCurrent(powerGeneration) else{return}
         let relevant=healthNodeIDs()
-        let nodes=state.nodes.filter{relevant.contains($0.id)};var results:[UUID:Bool]=[:];var statuses:[ProbeStatus]=[];var nodeStatuses:[UUID:ProbeStatus]=[:]
-        await withTaskGroup(of:(UUID,ProbeStatus).self){group in var cursor=0;func enqueue(){let id=nodes[cursor].id;cursor+=1;group.addTask{(id,await client.probe(id))}};for _ in 0..<min(4,nodes.count){enqueue()};while let (id,status)=await group.next(){guard !Task.isCancelled else{group.cancelAll();break};statuses.append(status);nodeStatuses[id]=status;switch status{case .available:results[id]=true;case .unavailable:results[id]=false;case .unknown:break};if cursor<nodes.count{enqueue()}}}
+        let nodes=state.nodes.filter{relevant.contains($0.id)};var results:[UUID:Bool]=[:];var statuses:[ProbeStatus]=[];var nodeStatuses:[UUID:ProbeStatus]=[:];var nodeTimedOut:[UUID:Bool]=[:]
+        await withTaskGroup(of:(UUID,ProbeStatus,Bool).self){group in var cursor=0;func enqueue(){let id=nodes[cursor].id;cursor+=1;group.addTask{let detail=await client.probeDetailed(id);return (id,detail.status,detail.timedOut)}};for _ in 0..<min(4,nodes.count){enqueue()};while let (id,status,timedOut)=await group.next(){guard !Task.isCancelled else{group.cancelAll();break};statuses.append(status);nodeStatuses[id]=status;nodeTimedOut[id]=timedOut;switch status{case .available:results[id]=true;case .unavailable:results[id]=false;case .unknown:break};if cursor<nodes.count{enqueue()}}}
         guard epoch==token,!Task.isCancelled,!locked,healthResultIsCurrent(powerGeneration) else{return}
         // 控制通道和节点健康独立评估，未知节点不阻断其他回退组的判定。
         do {_ = try await client.proxies();guard epoch==token,!Task.isCancelled,!locked,healthResultIsCurrent(powerGeneration) else{return};failedHealthCycles=0}
@@ -837,6 +838,7 @@ import QingzhouKit
         }
         monitor.health = statuses.contains(where:{if case .unknown=$0{return true};return false}) ? "节点健康部分无法确定" : statuses.contains(where:{if case .unavailable=$0{return true};return false}) ? "部分节点检测失败" : nil
         exitHealth.retain(relevant)
+        hy2TimeoutReset.retain(relevant)
         var failedExits=Set<UUID>()
         for (id,status) in nodeStatuses {if exitHealth.update(id,status:status) {failedExits.insert(id)}}
         for group in state.groups where group.kind == .fallback && group.members.contains(where:{if case .node(let id)=$0{return relevant.contains(id)};return false}) {
@@ -849,6 +851,14 @@ import QingzhouKit
         }
         if let id=defaultExitNodeID(),failedExits.contains(id) {
             beginRoutineRecovery(reason:.nodeUnavailable)
+        } else if let id=defaultExitNodeID(),
+                  let node=state.nodes.first(where:{$0.id==id}),
+                  node.kind == .hysteria2,
+                  hy2TimeoutReset.update(id,timedOut:nodeTimedOut[id]==true,now:dependencies.now()) {
+            let closed=(try? await client.closeConnections(forNode:id)) ?? 0
+            log("Hysteria2 节点 \(node.name) 连续超时，已自动清理 \(closed) 条残留连接以重建会话")
+            telemetryRefreshRequested=true;connectionRefreshSignal.wake()
+            scheduleHealthRefresh(delay:2_000_000_000,reason:"HY2 超时重置后复查")
         } else if !failedExits.isEmpty {monitor.health="部分规则出口不可用，默认出口保持运行"}
     }
     func checkConnectivity() async {

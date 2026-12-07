@@ -358,6 +358,8 @@ if args.count==2 && args[1]=="bypass-checks" {
 runUnifiedCredentialChecks()
 do {let t=RepairTests();run("Repair.compatibilityMigration",t){try t.testCompatibilityMigrationAndImport()};run("Repair.importTypes",t){try t.testImportTypesAndNoResolve()};run("Repair.orderedDNS",t){try t.testOrderedDNSAndMode()};run("Repair.unknownFallback",t){t.testUnknownFallbackAndHealth()};run("Repair.dnsCompression",t){t.testDNSPacketCompression()};run("Repair.searchDomainIsolation",t){try t.testSearchDomainIsolation()}}
 do { let instance = ConfigTests(); run("ConfigTests.testHysteriaPreservesUserpassAndObfs",instance) { try instance.testHysteriaPreservesUserpassAndObfs() } }
+do { let instance = ConfigTests(); run("ConfigTests.testRemoteDoHUsesGoogleDNS",instance) { try instance.testRemoteDoHUsesGoogleDNS() } }
+do { let instance = ConfigTests(); run("ConfigTests.testHysteriaHopIntervalAndValidation",instance) { try instance.testHysteriaHopIntervalAndValidation() } }
 do { let instance = ConfigTests(); run("ConfigTests.testProtocolConfigurations",instance) { try instance.testProtocolConfigurations() } }
 do { let instance = ConfigTests(); run("ConfigTests.testRulesAndModes",instance) { try instance.testRulesAndModes() } }
 do { let instance = ConfigTests(); run("ConfigTests.testRuleValidation",instance) { try instance.testRuleValidation() } }
@@ -391,6 +393,7 @@ do {let instance=EnhancementTests();run("EnhancementTests.testRemoteRuleFormatsA
 do {let instance=EnhancementTests();run("EnhancementTests.testScheduleAndUsage",instance){try instance.testScheduleAndUsage()}}
 do {let instance=EnhancementTests();run("EnhancementTests.testMultiConfigCoreValidationAndTokenSeparation",instance){try instance.testMultiConfigCoreValidationAndTokenSeparation()}}
 do {let instance=EnhancementTests();run("EnhancementTests.testNodeConnectionResetPolicyAndFiltering",instance){try instance.testNodeConnectionResetPolicyAndFiltering()}}
+do {let instance=EnhancementTests();run("EnhancementTests.testHysteria2TimeoutResetTracker",instance){try instance.testHysteria2TimeoutResetTracker()}}
 do {let instance=DailyTests();run("DailyTests.testProfilesIsolationAndSharedCredentials",instance){try instance.testProfilesIsolationAndSharedCredentials()}}
 do {let instance=DailyTests();run("DailyTests.testMigrationBackupAndFailure",instance){try instance.testMigrationBackupAndFailure()}}
 do {let instance=DailyTests();run("DailyTests.testEncryptedBackupIntegrityAndAtomicRestore",instance){try instance.testEncryptedBackupIntegrityAndAtomicRestore()}}

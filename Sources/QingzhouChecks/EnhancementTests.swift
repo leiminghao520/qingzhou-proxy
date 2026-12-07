@@ -153,5 +153,31 @@ final class EnhancementTests:CheckCase {
         // 非 HY2 节点或未发生节点切换时不应触发自动清理。
         expectNil(NodeConnectionResetPolicy.staleHysteria2NodeToReset(previous:.node(vless.id),next:.node(hy2.id),nodes:[hy2,vless],previousHealth:.unhealthy,previousNodeFailed:true))
         expectNil(NodeConnectionResetPolicy.staleHysteria2NodeToReset(previous:.node(hy2.id),next:.node(hy2.id),nodes:[hy2,vless],previousHealth:.unhealthy,previousNodeFailed:true))
+        // 切离异常 HY2 时，即使新线路处于待复查状态也应清理旧连接；仅在新线路明确失败时跳过。
+        expectTrue(NodeConnectionResetPolicy.shouldResetStaleHysteria2(after: .verified))
+        expectTrue(NodeConnectionResetPolicy.shouldResetStaleHysteria2(after: .unconfirmed))
+        expectFalse(NodeConnectionResetPolicy.shouldResetStaleHysteria2(after: .failed))
+    }
+    func testHysteria2TimeoutResetTracker() throws {
+        let a = UUID()
+        let b = UUID()
+        var tracker = Hysteria2TimeoutResetTracker(threshold: 2, cooldown: 120)
+        let t0 = Date(timeIntervalSince1970: 1000)
+        expectFalse(tracker.update(a, timedOut: true, now: t0))
+        expectTrue(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(60)))
+        // 冷却期内（lastResetAt = t0 + 60）即使再次连续超时也不应重复触发重置。
+        expectFalse(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(90)))
+        expectFalse(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(120)))
+        // 冷却期满（距 t0 + 60 达到 120 秒）后可再次触发。
+        expectTrue(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(180)))
+        expectFalse(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(240)))
+        // 成功探测清零超时计数。
+        expectFalse(tracker.update(b, timedOut: true, now: t0))
+        expectFalse(tracker.update(b, timedOut: false, now: t0.addingTimeInterval(10)))
+        expectFalse(tracker.update(b, timedOut: true, now: t0.addingTimeInterval(20)))
+        expectTrue(tracker.update(b, timedOut: true, now: t0.addingTimeInterval(30)))
+        // retain 移除不再关注的节点状态。
+        tracker.retain([b])
+        expectFalse(tracker.update(a, timedOut: true, now: t0.addingTimeInterval(500)))
     }
 }
