@@ -4,7 +4,7 @@
 <header class="page-header">
   <div>
     <h1>服务运维</h1>
-    <p class="muted">检查核心进程健康、处理待断开连接。</p>
+    <p class="muted">检查核心进程健康、处理待断开连接，并查看缓存的节点与备份摘要。</p>
   </div>
   <a class="button secondary" href="{{ url_for('operations') }}">刷新状态</a>
 </header>
@@ -14,9 +14,112 @@
       <h2>核心服务状态</h2>
       <p class="muted">当前节点：{{ site_label }}</p>
     </div>
+    {% if vless_enabled and service.get('can_sync_vless') %}
+    <form method="post" data-confirm="将按当前启停状态同步设备授权到 VLESS 服务并重载连接配置。">
+      {{ csrf() }}
+      <input type="hidden" name="operation" value="sync-vless">
+      <button class="secondary" type="submit">手动同步 TCP 授权</button>
+    </form>
+    {% endif %}
   </div>
   {{ service_cards(service) }}
 </section>
+
+<div class="two-columns">
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>节点资源与证书</h2>
+        <p class="muted">来自客户端状态缓存</p>
+      </div>
+      {% if cache.status %}
+      <span class="badge">{{ cache.status.captured_at|unixtime }}</span>
+      {% endif %}
+    </div>
+    {% if cache.status and cache.status.data %}
+      {% set st = cache.status.data %}
+      <div class="kv-list">
+        <div class="kv-row">
+          <span>TLS 证书到期</span>
+          <strong>{{ st.certificate_expires|unixtime if st.certificate_expires else '未采集' }}</strong>
+        </div>
+        {% if st.resources %}
+        <div class="kv-row">
+          <span>1 分钟负载</span>
+          <strong>{{ '%.2f'|format(st.resources.load) if st.resources.load is not none else '—' }}</strong>
+        </div>
+        <div class="kv-row">
+          <span>可用内存</span>
+          <strong>{{ st.resources.memory_available|bytes if st.resources.memory_available is not none else '—' }}</strong>
+        </div>
+        <div class="kv-row">
+          <span>根分区剩余</span>
+          <strong>{{ st.resources.disk_free|bytes if st.resources.disk_free is not none else '—' }}</strong>
+        </div>
+        {% endif %}
+      </div>
+    {% else %}
+      <p class="muted">本节点暂无客户端状态缓存（未部署联动状态采集任务时属正常）。</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>加密备份状态</h2>
+        <p class="muted">age 公钥加密归档</p>
+      </div>
+      {% if cache.backup and cache.backup.configured %}
+      <span class="badge positive">已绑定公钥</span>
+      {% else %}
+      <span class="badge">未配置</span>
+      {% endif %}
+    </div>
+    {% if cache.backup and cache.backup.latest %}
+      {% set bk = cache.backup.latest %}
+      <div class="kv-list">
+        <div class="kv-row"><span>最新归档</span><strong class="mono">{{ bk.name }}</strong></div>
+        <div class="kv-row"><span>创建时间</span><strong>{{ bk.created_at|bjtime }}</strong></div>
+        <div class="kv-row"><span>归档大小</span><strong>{{ bk.size|bytes }}</strong></div>
+        <div class="kv-row"><span>格式版本</span><strong class="mono">{{ bk.format or 'age-tar-v1' }}</strong></div>
+      </div>
+    {% else %}
+      <p class="muted">尚无本地加密备份记录。</p>
+    {% endif %}
+  </section>
+</div>
+
+{% if cache.billing and cache.billing.data and cache.billing.data.configured %}
+{% set bl = cache.billing.data %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>云流量包与实例账单</h2>
+      <p class="muted">实例 {{ bl.instance_id }} · 采集于 {{ cache.billing.captured_at|unixtime }}</p>
+    </div>
+    <span class="badge">{{ bl.resource_type|upper }}</span>
+  </div>
+  {% for pkg in bl.packages or [] %}
+  {% set total_gb = pkg.total_gb or 0 %}
+  {% set rem_gb = pkg.remaining_gb or 0 %}
+  {% set used_gb = [0, total_gb - rem_gb]|max %}
+  {% set pct = ((used_gb / total_gb) * 100)|round(1) if total_gb > 0 else 0 %}
+  <div class="package-box">
+    <div class="package-head">
+      <strong>流量包 <span class="mono">{{ pkg.id }}</span></strong>
+      <span class="tabular">剩余 {{ '%.1f'|format(rem_gb) }} GiB / 总计 {{ '%.1f'|format(total_gb) }} GiB（已用 {{ pct }}%）</span>
+    </div>
+    <progress class="quota-progress" max="100" value="{{ pct }}">{{ pct }}%</progress>
+    <div class="package-meta">
+      <span>周期：{{ pkg.cycle or '—' }}</span>
+      <span>状态：{{ pkg.status or '正常' }}</span>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">当前实例暂无流量包明细。</p>
+  {% endfor %}
+</section>
+{% endif %}
 
 <section class="panel">
   <div class="panel-head">

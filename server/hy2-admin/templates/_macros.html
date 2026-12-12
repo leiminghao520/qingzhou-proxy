@@ -50,6 +50,9 @@
   ('auth', '设备认证', '独立动态认证'),
   ('nginx', '网页入口', 'HTTPS 与订阅分发')
 ] %}
+{% if 'vless' in service or vless_enabled %}
+{% set items = items + [('vless', 'TCP 通道 · VLESS', 'Reality 备用直连')] %}
+{% endif %}
 <div class="service-grid">
   {% for key, label, description in items %}
   <article class="service-card" data-service-key="{{ key }}">

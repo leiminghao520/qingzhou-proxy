@@ -1,10 +1,11 @@
 import hashlib
 import io
+import json
 import os
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ from helper import OperationsHelper
 from metrics import overview, device_usage
 from security import LoginLimiter, PH, csrf_token, login_required, make_fernet, require_csrf, valid_totp
 from subscriptions import render_subscription
-from vless import node as vless_node, public_settings
+from vless import node as vless_node, public_settings, uri as vless_uri
 
 FORMATS = {
     'qingzhou': ('轻舟完整配置（节点、规则及资产）', 'qingzhou.json'),
@@ -41,13 +42,42 @@ ACTIONS = {'login':'登录','login_failed':'登录失败','logout':'退出登录
            'create_device':'添加设备','edit_device':'修改设备','disable_device':'停用设备',
            'enable_device':'启用设备','rotate_device':'轮换设备凭据','kick_complete':'断开连接完成',
            'change_admin_password':'修改后台密码','operation':'服务操作','create_owner':'创建 owner',
-           'create_client_pairing':'生成轻舟配对码','revoke_client_access':'撤销轻舟授权'}
+           'sync_vless':'同步 TCP 授权','create_client_pairing':'生成轻舟配对码','revoke_client_access':'撤销轻舟授权'}
 
 
 def safe_next(value):
     value = value or '/'
     parts = urlsplit(value or '')
     return value if not parts.scheme and not parts.netloc and value.startswith('/') and not value.startswith('//') and '\\' not in value else '/'
+
+
+def read_client_cache(conn, backup_dir=None):
+    """只读读取客户端缓存的节点状态、云账单与本地加密备份摘要。"""
+    cache = {'status': None, 'billing': None, 'backup': None}
+    try:
+        rows = conn.execute("SELECT key, value, captured_at FROM client_cache WHERE key IN ('status', 'billing')").fetchall()
+        for row in rows:
+            try:
+                cache[row['key']] = {'captured_at': row['captured_at'], 'data': json.loads(row['value'])}
+            except (ValueError, TypeError):
+                continue
+    except sqlite3.OperationalError:
+        pass
+    try:
+        recipient_set = conn.execute("SELECT 1 FROM settings WHERE key='backup_recipient'").fetchone() is not None
+    except sqlite3.OperationalError:
+        recipient_set = False
+    latest = None
+    if backup_dir:
+        latest_path = Path(backup_dir) / 'latest.json'
+        try:
+            if latest_path.exists():
+                latest = json.loads(latest_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            latest = None
+    if recipient_set or latest:
+        cache['backup'] = {'configured': recipient_set, 'latest': latest}
+    return cache
 
 
 def create_app(test_config=None):
@@ -101,6 +131,7 @@ def create_app(test_config=None):
             clients=CLIENTS,
             platforms=PLATFORMS,
             actions=ACTIONS,
+            vless_enabled=bool(app.config.get('VLESS_PUBLIC_CONFIG')),
             site_label=app.config.get('SITE_LABEL') or app.config['SERVER_NAME_VALUE'],
         )
 
@@ -118,7 +149,19 @@ def create_app(test_config=None):
 
     @app.template_filter('bjtime')
     def bjtime(value):
-        return (datetime.fromisoformat(value)+timedelta(hours=8)).strftime('%Y-%m-%d %H:%M') if value else '尚无记录'
+        if not value:
+            return '尚无记录'
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return (dt + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+
+    @app.template_filter('unixtime')
+    def unixtime(value):
+        if not value:
+            return '尚无记录'
+        dt = datetime.fromtimestamp(int(value), timezone.utc).replace(tzinfo=None)
+        return (dt + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
 
     @app.errorhandler(400)
     @app.errorhandler(403)
@@ -427,13 +470,19 @@ def create_app(test_config=None):
         period = request.args.get('period', '24h')
         token = app.fernet.decrypt(device['encrypted_token']).decode()
         link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        vless_info = None
+        if app.config['VLESS_PUBLIC_CONFIG']:
+            pwd = app.fernet.decrypt(device['encrypted_password']).decode()
+            tcp = vless_node(public_settings(app.config['VLESS_PUBLIC_CONFIG']), device['auth_id'], pwd, device['name'])
+            if tcp:
+                vless_info = {**tcp, 'uri': vless_uri(tcp)}
         try:
             client_access_count = g.db.execute('SELECT COUNT(*) FROM client_access WHERE device_id=?', (device_id,)).fetchone()[0]
         except sqlite3.OperationalError:
             client_access_count = 0
         pending = g.db.execute('SELECT 1 FROM pending_kicks WHERE auth_id=?',(device['auth_id'],)).fetchone()
         return render_template('device_detail.html',device=device,kind=kind,link=link,
-                               client_access_count=client_access_count,pending=pending,
+                               vless_info=vless_info,client_access_count=client_access_count,pending=pending,
                                metrics=overview(g.db,period=period,device_id=device_id),usage=device_usage(g.db,device_id))
 
     @app.get('/qr/<int:device_id>/<kind>')
@@ -485,10 +534,19 @@ def create_app(test_config=None):
                     flash('Nginx 校验与重载完成','success')
                 except Exception: flash('重载未完成，请检查服务配置。','error')
                 save('operation','nginx_reload')
+            elif operation=='sync-vless':
+                if not app.config['VLESS_PUBLIC_CONFIG']: abort(400)
+                try:
+                    result=app.operations.call('sync-vless')
+                    if not result.get('ok'): raise RuntimeError()
+                    flash('TCP 授权列表已同步到 VLESS 服务','success')
+                except Exception: flash('TCP 授权同步未完成，请检查 VLESS 服务状态。','error')
+                save('sync_vless','qz-vless')
             else: abort(400)
             return redirect(url_for('operations'))
         pending=g.db.execute('SELECT k.*,d.name FROM pending_kicks k JOIN devices d ON d.auth_id=k.auth_id ORDER BY k.created_at').fetchall()
-        return render_template('operations.html',service=service_status(),pending=pending)
+        cache=read_client_cache(g.db, app.config.get('CLIENT_BACKUP_DIR'))
+        return render_template('operations.html',service=service_status(),pending=pending,cache=cache)
 
     @app.get('/audit')
     @login_required

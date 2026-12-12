@@ -366,6 +366,29 @@ def test_devices_page_scoped_overview_fuzzy_audit(env):
     assert b'alice' in env[1].get('/audit?target=LIC').data
 
 
+def test_operations_cache_and_vless(env, tmp_path):
+    u1 = user(env, 'alice')
+    d1 = device(env, u1['id'], name='MacBookPro', client='mihomo')
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        conn.execute('INSERT INTO client_cache VALUES(?,?,?)', ('status', json.dumps({'certificate_expires': 1900000000, 'resources': {'load': 0.25, 'memory_available': 1024**3, 'disk_free': 10*1024**3}}), 1790000000))
+        conn.execute('INSERT INTO client_cache VALUES(?,?,?)', ('billing', json.dumps({'configured': True, 'instance_id': 'lhins-test', 'resource_type': 'lighthouse', 'packages': [{'id': 'pkg-1', 'total_gb': 1000, 'remaining_gb': 800, 'cycle': '2026-12/2027-01', 'status': 'NORMAL'}]}), 1790000000))
+
+    # VLESS 未启用时 sync-vless 返回 400；启用但无 can_sync_vless 时隐藏按钮，有则显示
+    assert post(env, '/operations', operation='sync-vless').status_code == 400
+    vless_cfg = tmp_path / 'vless.json'
+    vless_cfg.write_text(json.dumps({'server': '1.2.3.4', 'port': 443, 'server_name': 'www.microsoft.com', 'public_key': 'k', 'short_id': 's'}))
+    env[0].config['VLESS_PUBLIC_CONFIG'] = str(vless_cfg)
+    assert '手动同步 TCP 授权' not in env[1].get('/operations').data.decode()
+    calls = []
+    env[0].operations.runner = lambda op, payload=None: calls.append(op) or {'ok': True, 'can_sync_vless': True}
+    assert post(env, '/operations', operation='sync-vless').status_code == 302
+    assert calls == ['sync-vless']
+    ops_html = env[1].get('/operations').data.decode()
+    assert 'lhins-test' in ops_html and 'pkg-1' in ops_html and '手动同步 TCP 授权' in ops_html
+    detail_html = env[1].get(f"/users/{u1['id']}/devices/{d1['id']}").data.decode()
+    assert 'vless://' in detail_html and 'VLESS Reality TCP' in detail_html
+
+
 @pytest.mark.parametrize('fmt', ['qingzhou.json', 'hy2.txt', 'shadowrocket.conf',
                                   'shadowrocket-full.conf', 'mihomo.yaml', 'sing-box.json'])
 def test_subscription_reports_only_own_observed_usage(env, fmt):

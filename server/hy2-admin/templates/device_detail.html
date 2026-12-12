@@ -70,6 +70,25 @@
       <img width="184" height="184" data-src="{{ url_for('qr', device_id=device.id, kind=kind) }}" alt="此设备的私有订阅地址二维码">
       <p class="muted">二维码内容为上方地址；通用 HY2 请先下载并导入文件内的节点链接。</p>
     </details>
+    <details class="vless-preview">
+      <summary>节点与通道明细（{{ 'HY2 + VLESS TCP 双通道' if vless_info else 'HY2 单通道' }}）</summary>
+      <div class="vless-preview-body">
+        <div class="kv-list">
+          <div class="kv-row"><span>主通道 (Hysteria 2)</span><strong class="mono">{{ config.SERVER_NAME_VALUE }}:{{ config.SERVER_PORT }}</strong></div>
+          {% if vless_info %}
+          <div class="kv-row"><span>备用通道 (VLESS Reality TCP)</span><strong class="mono">{{ vless_info.server }}:{{ vless_info.port }} · SNI {{ vless_info.server_name }}</strong></div>
+          {% endif %}
+        </div>
+        {% if vless_info %}
+        <label for="vless-uri-input">单条 TCP 备用节点链接
+          <input id="vless-uri-input" type="text" readonly value="{{ vless_info.uri }}" class="mono">
+        </label>
+        <div>
+          <button type="button" class="secondary" data-copy="vless-uri-input" data-copy-label="VLESS 节点链接">复制 VLESS TCP 链接</button>
+        </div>
+        {% endif %}
+      </div>
+    </details>
   {% else %}
     <p class="notice warning">设备或所属用户已停用，订阅不可获取。启用后再导入。</p>
   {% endif %}

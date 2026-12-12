@@ -11,10 +11,11 @@ def test_status_generation_and_subprocess_arguments(monkeypatch):
     process=Mock(return_value=SimpleNamespace(returncode=0,stdout='active\n',stderr=''))
     monkeypatch.setattr(helper.subprocess,'run',process)
     result=helper.status()
-    assert result['ok'] and result['generation']=='active'
+    assert result['ok'] and result['generation']=='active' and result['vless']=='active'
     assert process.call_args.args[0][-2:]==['--property=InvocationID','--value']
     process.return_value=SimpleNamespace(returncode=1,stdout='inactive\n',stderr='')
-    assert helper.status()['generation'] is None
+    no_vless=helper.status()
+    assert no_vless['generation'] is None and 'vless' not in no_vless
 
 
 def test_root_only_allowlist_and_reload_failure(monkeypatch,capsys):

@@ -13,10 +13,21 @@ def status():
     h = run(["systemctl", "is-active", "hysteria-server.service"])
     n = run(["systemctl", "is-active", "nginx.service"])
     a = run(["systemctl", "is-active", "hy2-auth.service"])
+    # 仅在系统已部署 qz-vless.service 时附带 TCP 通道运行状态，不影响无 VLESS 节点与既有判断逻辑。
+    vless_exists = run(["systemctl", "cat", "qz-vless.service"])
+    vless_state = run(["systemctl", "is-active", "qz-vless.service"]).stdout.strip() if vless_exists.returncode == 0 else None
     generation = run(["systemctl", "show", "hysteria-server.service", "--property=InvocationID", "--value"])
-    return {"hysteria": h.stdout.strip(), "nginx": n.stdout.strip(), "auth": a.stdout.strip(),
-            "generation": generation.stdout.strip() if h.returncode == 0 and generation.returncode == 0 else None,
-            "ok": h.returncode == n.returncode == a.returncode == 0}
+    payload = {
+        "hysteria": h.stdout.strip(),
+        "nginx": n.stdout.strip(),
+        "auth": a.stdout.strip(),
+        "generation": generation.stdout.strip() if h.returncode == 0 and generation.returncode == 0 else None,
+        "can_sync_vless": True,
+        "ok": h.returncode == n.returncode == a.returncode == 0,
+    }
+    if vless_state is not None:
+        payload["vless"] = vless_state
+    return payload
 
 def main():
     if os.geteuid() != 0: raise SystemExit("must run as root")
