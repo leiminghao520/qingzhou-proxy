@@ -12,7 +12,11 @@ import pyotp
 import qrcode
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, send_file, session, url_for
 
-from config import DATABASE, ENCRYPTION_KEY, HELPER_PATH, LOGIN_LIMIT, LOGIN_WINDOW_SECONDS, PUBLIC_BASE_URL, SECRET_KEY, SERVER_NAME, SERVER_PORT, SESSION_COOKIE_SECURE, STATS_SECRET, STATS_URL
+from config import (
+    DATABASE, ENCRYPTION_KEY, HELPER_PATH,
+    LOGIN_LIMIT, LOGIN_WINDOW_SECONDS, PUBLIC_BASE_URL, SECRET_KEY, SERVER_NAME,
+    SERVER_PORT, SESSION_COOKIE_SECURE, SITE_LABEL, STATS_SECRET, STATS_URL,
+)
 from db import audit, connect, init_db, purge_old_data
 from devices import create_device, credentials, queue_kick, retry_kicks
 from helper import OperationsHelper
@@ -36,7 +40,8 @@ ACTIONS = {'login':'登录','login_failed':'登录失败','logout':'退出登录
            'edit_user':'修改用户','disable_user':'停用用户','enable_user':'启用用户',
            'create_device':'添加设备','edit_device':'修改设备','disable_device':'停用设备',
            'enable_device':'启用设备','rotate_device':'轮换设备凭据','kick_complete':'断开连接完成',
-           'change_admin_password':'修改后台密码','operation':'服务操作','create_owner':'创建 owner'}
+           'change_admin_password':'修改后台密码','operation':'服务操作','create_owner':'创建 owner',
+           'create_client_pairing':'生成轻舟配对码','revoke_client_access':'撤销轻舟授权'}
 
 
 def safe_next(value):
@@ -52,6 +57,7 @@ def create_app(test_config=None):
         SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
         SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE, PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SERVER_NAME_VALUE=SERVER_NAME, SERVER_PORT=SERVER_PORT, PUBLIC_BASE_URL=PUBLIC_BASE_URL.rstrip('/'),
+        SITE_LABEL=SITE_LABEL,
         STATS_URL=STATS_URL, STATS_SECRET=STATS_SECRET, HELPER_PATH=HELPER_PATH, MAX_CONTENT_LENGTH=16384)
     app.config.update(test_config or {})
     app.config.setdefault('VLESS_PUBLIC_CONFIG', os.environ.get('HY2_VLESS_PUBLIC_CONFIG'))
@@ -89,7 +95,14 @@ def create_app(test_config=None):
 
     @app.context_processor
     def inject():
-        return dict(csrf_token=csrf_token(), formats=FORMATS, clients=CLIENTS, platforms=PLATFORMS, actions=ACTIONS)
+        return dict(
+            csrf_token=csrf_token(),
+            formats=FORMATS,
+            clients=CLIENTS,
+            platforms=PLATFORMS,
+            actions=ACTIONS,
+            site_label=app.config.get('SITE_LABEL') or app.config['SERVER_NAME_VALUE'],
+        )
 
     @app.template_filter('bytes')
     def pretty_bytes(value):
@@ -344,8 +357,13 @@ def create_app(test_config=None):
         if kind not in FORMATS: kind='hy2'
         token = app.fernet.decrypt(device['encrypted_token']).decode()
         link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        try:
+            client_access_count = g.db.execute('SELECT COUNT(*) FROM client_access WHERE device_id=?', (device_id,)).fetchone()[0]
+        except sqlite3.OperationalError:
+            client_access_count = 0
         pending = g.db.execute('SELECT 1 FROM pending_kicks WHERE auth_id=?',(device['auth_id'],)).fetchone()
-        return render_template('device_detail.html',device=device,kind=kind,link=link,pending=pending,
+        return render_template('device_detail.html',device=device,kind=kind,link=link,
+                               client_access_count=client_access_count,pending=pending,
                                metrics=overview(g.db,device_id=device_id),usage=device_usage(g.db,device_id))
 
     @app.get('/qr/<int:device_id>/<kind>')

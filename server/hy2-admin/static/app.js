@@ -1,76 +1,242 @@
 (() => {
-'use strict';
-const root=document.documentElement;
-try { root.dataset.theme=localStorage.getItem('hy2-theme')||'light'; } catch {}
-const $=selector=>document.querySelector(selector);
-const toast=message=>{const el=$('#toast');el.textContent=message;el.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.hidden=true,3500);};
-$('#theme-toggle')?.addEventListener('click',()=>{
- root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
- try {localStorage.setItem('hy2-theme',root.dataset.theme);} catch {}
- $('#theme-toggle').setAttribute('aria-label',root.dataset.theme==='dark'?'切换浅色模式':'切换深色模式');
- drawChart();
-});
-$('#theme-toggle')?.setAttribute('aria-label',root.dataset.theme==='dark'?'切换浅色模式':'切换深色模式');
-$('#menu-toggle')?.addEventListener('click',()=>{
- if(document.body.classList.contains('menu-open'))closeMenu(true);else openMenu();
-});
-const sidebar=$('#sidebar'),menuToggle=$('#menu-toggle'),backdrop=$('#sidebar-backdrop'),mobileViewport=window.matchMedia('(max-width: 800px)');
-function syncMenuAvailability(){if(!sidebar)return;const mobile=mobileViewport.matches;if(!mobile){document.body.classList.remove('menu-open');sidebar.inert=false;sidebar.setAttribute('aria-hidden','false');menuToggle?.setAttribute('aria-expanded','false');menuToggle?.setAttribute('aria-label','展开导航');if(backdrop)backdrop.hidden=true;}else if(!document.body.classList.contains('menu-open')){sidebar.inert=true;sidebar.setAttribute('aria-hidden','true');menuToggle?.setAttribute('aria-expanded','false');menuToggle?.setAttribute('aria-label','展开导航');if(backdrop)backdrop.hidden=true;}}
-function openMenu(){if(!sidebar||!mobileViewport.matches)return;document.body.classList.add('menu-open');sidebar.inert=false;sidebar.setAttribute('aria-hidden','false');menuToggle?.setAttribute('aria-expanded','true');menuToggle?.setAttribute('aria-label','收起导航');if(backdrop)backdrop.hidden=false;sidebar.querySelector('a')?.focus();}
-function closeMenu(returnFocus=false){if(!sidebar)return;document.body.classList.remove('menu-open');sidebar.inert=mobileViewport.matches;sidebar.setAttribute('aria-hidden',String(mobileViewport.matches));menuToggle?.setAttribute('aria-expanded','false');menuToggle?.setAttribute('aria-label','展开导航');if(backdrop)backdrop.hidden=true;if(returnFocus&&mobileViewport.matches)menuToggle?.focus();}
-syncMenuAvailability();mobileViewport.addEventListener('change',syncMenuAvailability);
-backdrop?.addEventListener('click',()=>closeMenu(true));
-document.addEventListener('keydown',event=>{
- if(!document.body.classList.contains('menu-open'))return;
- if(event.key==='Escape'){event.preventDefault();closeMenu(true);return;}
- if(event.key==='Tab'){
-  const items=[...sidebar.querySelectorAll('a[href],button:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(item=>!item.hidden);
-  if(!items.length){event.preventDefault();return;}
-  const first=items[0],last=items[items.length-1];
-  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
-  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
- }
-});
-document.addEventListener('focusin',event=>{if(document.body.classList.contains('menu-open')&&!sidebar.contains(event.target))sidebar.querySelector('a')?.focus();});
-$('#subscription-visibility')?.addEventListener('click',event=>{
- const input=$('#subscription-url'),button=event.currentTarget,visible=input.type==='password';
- input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.textContent=visible?'隐藏订阅地址':'显示订阅地址';
-});
-document.querySelectorAll('[data-copy]').forEach(button=>button.addEventListener('click',async()=>{
- const input=document.getElementById(button.dataset.copy);
- const label=button.dataset.copyLabel||'地址';
- try {await navigator.clipboard.writeText(input.value);toast(label+'已复制');}
- catch {input.focus();input.select();toast('已选中'+label+'，请按复制快捷键或长按复制');}
-}));
-// 倒计时只提示有效期；是否已兑换始终由服务端核验，不在页面假定配对成功。
-const pairingExpiry=$('#pairing-expiry');
-if(pairingExpiry){
- const deadline=Number(pairingExpiry.dataset.expires)*1000;
- if(Number.isFinite(deadline)){
-  const update=()=>{
-   const seconds=Math.max(0,Math.ceil((deadline-Date.now())/1000));
-   pairingExpiry.textContent=seconds>0?'剩余 '+String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0'):'配对码已过期';
-   if(seconds===0){$('#pairing-copy').disabled=true;pairingExpiry.classList.add('expired');clearInterval(pairingTimer);}
+  'use strict';
+  const root = document.documentElement;
+  const $ = (selector) => document.querySelector(selector);
+
+  const toast = (message) => {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = message;
+    el.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { el.hidden = true; }, 3500);
   };
-  const pairingTimer=setInterval(update,1000);update();
- }
-}
-document.querySelectorAll('.qr-details').forEach(details=>details.addEventListener('toggle',()=>{
- const img=details.querySelector('img[data-src]');if(details.open&&img){img.src=img.dataset.src;delete img.dataset.src;}
-}));
-const dialog=$('#confirm-dialog');let pendingForm=null;
-$('#confirm-cancel')?.addEventListener('click',()=>dialog.close());
-$('#confirm-accept')?.addEventListener('click',()=>{const form=pendingForm;dialog.close();if(form){form.dataset.confirmed='true';form.requestSubmit();}});
-dialog?.addEventListener('close',()=>{pendingForm=null;});
-document.querySelectorAll('form[method="post"]').forEach(form=>form.addEventListener('submit',event=>{
- if(form.dataset.confirm&&!form.dataset.confirmed){
-   event.preventDefault();pendingForm=form;$('#confirm-message').textContent=form.dataset.confirm;dialog.showModal();$('#confirm-cancel').focus();return;
- }
- if(form.dataset.submitted){event.preventDefault();return;}
- form.dataset.submitted='true';
- form.querySelectorAll('button').forEach(button=>{button.disabled=true;button.textContent='处理中…';});
-}));
-window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
+
+  // 主题切换按钮同步文案并重绘图表
+  const syncThemeButton = () => {
+    const btn = $('#theme-toggle');
+    if (!btn) return;
+    const isDark = root.dataset.theme === 'dark';
+    btn.setAttribute('aria-label', isDark ? '切换浅色模式' : '切换深色模式');
+    btn.textContent = isDark ? '☀' : '◐';
+  };
+  syncThemeButton();
+
+  $('#theme-toggle')?.addEventListener('click', () => {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('hy2-theme', root.dataset.theme); } catch {}
+    syncThemeButton();
+    drawChart();
+  });
+
+  // 移动端抽屉导航及无障碍焦点管理
+  const sidebar = $('#sidebar');
+  const menuToggle = $('#menu-toggle');
+  const backdrop = $('#sidebar-backdrop');
+  const mobileViewport = window.matchMedia('(max-width: 800px)');
+
+  function syncMenuAvailability() {
+    if (!sidebar) return;
+    const mobile = mobileViewport.matches;
+    if (!mobile) {
+      document.body.classList.remove('menu-open');
+      sidebar.inert = false;
+      sidebar.setAttribute('aria-hidden', 'false');
+      menuToggle?.setAttribute('aria-expanded', 'false');
+      menuToggle?.setAttribute('aria-label', '展开导航');
+      if (backdrop) backdrop.hidden = true;
+    } else if (!document.body.classList.contains('menu-open')) {
+      sidebar.inert = true;
+      sidebar.setAttribute('aria-hidden', 'true');
+      menuToggle?.setAttribute('aria-expanded', 'false');
+      menuToggle?.setAttribute('aria-label', '展开导航');
+      if (backdrop) backdrop.hidden = true;
+    }
+  }
+
+  function openMenu() {
+    if (!sidebar || !mobileViewport.matches) return;
+    document.body.classList.add('menu-open');
+    sidebar.inert = false;
+    sidebar.setAttribute('aria-hidden', 'false');
+    menuToggle?.setAttribute('aria-expanded', 'true');
+    menuToggle?.setAttribute('aria-label', '收起导航');
+    if (backdrop) backdrop.hidden = false;
+    sidebar.querySelector('a')?.focus();
+  }
+
+  function closeMenu(returnFocus = false) {
+    if (!sidebar) return;
+    document.body.classList.remove('menu-open');
+    sidebar.inert = mobileViewport.matches;
+    sidebar.setAttribute('aria-hidden', String(mobileViewport.matches));
+    menuToggle?.setAttribute('aria-expanded', 'false');
+    menuToggle?.setAttribute('aria-label', '展开导航');
+    if (backdrop) backdrop.hidden = true;
+    if (returnFocus && mobileViewport.matches) menuToggle?.focus();
+  }
+
+  $('#menu-toggle')?.addEventListener('click', () => {
+    if (document.body.classList.contains('menu-open')) closeMenu(true);
+    else openMenu();
+  });
+
+  syncMenuAvailability();
+  mobileViewport.addEventListener('change', syncMenuAvailability);
+  backdrop?.addEventListener('click', () => closeMenu(true));
+
+  document.addEventListener('keydown', (event) => {
+    // 按 / 快速聚焦页面搜索框
+    if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      if (!['input', 'textarea', 'select'].includes(activeTag)) {
+        const searchInput = $('input[type="search"]');
+        if (searchInput) {
+          event.preventDefault();
+          searchInput.focus();
+          searchInput.select();
+          return;
+        }
+      }
+    }
+    if (!document.body.classList.contains('menu-open')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === 'Tab') {
+      const items = [...sidebar.querySelectorAll('a[href],button:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+        .filter((item) => !item.hidden);
+      if (!items.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  document.addEventListener('focusin', (event) => {
+    if (document.body.classList.contains('menu-open') && !sidebar.contains(event.target)) {
+      sidebar.querySelector('a')?.focus();
+    }
+  });
+
+  // 订阅地址显隐与通用复制按钮
+  $('#subscription-visibility')?.addEventListener('click', (event) => {
+    const input = $('#subscription-url');
+    const button = event.currentTarget;
+    if (!input) return;
+    const visible = input.type === 'password';
+    input.type = visible ? 'text' : 'password';
+    button.setAttribute('aria-pressed', String(visible));
+    button.textContent = visible ? '隐藏订阅地址' : '显示订阅地址';
+  });
+
+  document.querySelectorAll('[data-copy]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const input = document.getElementById(button.dataset.copy);
+      if (!input) return;
+      const label = button.dataset.copyLabel || '地址';
+      try {
+        await navigator.clipboard.writeText(input.value);
+        toast(label + '已复制');
+      } catch {
+        input.focus();
+        input.select();
+        toast('已选中' + label + '，请按复制快捷键或长按复制');
+      }
+    });
+  });
+
+  // 倒计时只提示有效期；是否已兑换始终由服务端核验，不在页面假定配对成功。
+  const pairingExpiry = $('#pairing-expiry');
+  if (pairingExpiry) {
+    const deadline = Number(pairingExpiry.dataset.expires) * 1000;
+    if (Number.isFinite(deadline)) {
+      const update = () => {
+        const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        pairingExpiry.textContent = seconds > 0
+          ? '剩余 ' + String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+          : '配对码已过期';
+        if (seconds === 0) {
+          const copyBtn = $('#pairing-copy');
+          if (copyBtn) copyBtn.disabled = true;
+          pairingExpiry.classList.add('expired');
+          clearInterval(pairingTimer);
+        }
+      };
+      const pairingTimer = setInterval(update, 1000);
+      update();
+    }
+  }
+
+  document.querySelectorAll('.qr-details').forEach((details) => {
+    details.addEventListener('toggle', () => {
+      const img = details.querySelector('img[data-src]');
+      if (details.open && img) {
+        img.src = img.dataset.src;
+        delete img.dataset.src;
+      }
+    });
+  });
+
+  // 筛选器下拉切换自动提交
+  document.querySelectorAll('select[data-auto-submit]').forEach((select) => {
+    select.addEventListener('change', () => {
+      select.form?.requestSubmit();
+    });
+  });
+
+  // 二次确认弹窗与提交防重（只禁用提交按钮，不误伤普通功能按钮）
+  const dialog = $('#confirm-dialog');
+  let pendingForm = null;
+  $('#confirm-cancel')?.addEventListener('click', () => dialog?.close());
+  $('#confirm-accept')?.addEventListener('click', () => {
+    const form = pendingForm;
+    dialog?.close();
+    if (form) {
+      form.dataset.confirmed = 'true';
+      form.requestSubmit();
+    }
+  });
+  dialog?.addEventListener('close', () => { pendingForm = null; });
+
+  document.querySelectorAll('form[method="post"]').forEach((form) => {
+    form.addEventListener('submit', (event) => {
+      if (form.dataset.confirm && !form.dataset.confirmed) {
+        event.preventDefault();
+        pendingForm = form;
+        const msg = $('#confirm-message');
+        if (msg) msg.textContent = form.dataset.confirm;
+        dialog?.showModal();
+        $('#confirm-cancel')?.focus();
+        return;
+      }
+      if (form.dataset.submitted) {
+        event.preventDefault();
+        return;
+      }
+      form.dataset.submitted = 'true';
+      form.querySelectorAll('button[type="submit"], button:not([type])').forEach((button) => {
+        button.disabled = true;
+        button.textContent = '处理中…';
+      });
+    });
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) location.reload();
+  });
+
 const bytes=value=>{
  if(value===null||value===undefined)return '—';
  const units=['B','KiB','MiB','GiB','TiB'];let i=0;
