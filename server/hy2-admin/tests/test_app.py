@@ -353,6 +353,19 @@ def test_hy2_tuning():
     assert 'server_port' not in sb['outbounds'][0] and sb['outbounds'][0]['server_ports'] == ['40000:49999']
 
 
+def test_shadowrocket_import(env):
+    from app import shadowrocket_import_link, shadowrocket_sub_uri
+    u = user(env)
+    d = device(env, u['id'], name='SRPhone', client='shadowrocket')
+    env[0].config['SHADOWROCKET_TITLE'] = '洛杉矶节点'
+    page = env[1].get(f"/users/{u['id']}/devices/{d['id']}?client=shadowrocket").data.decode()
+    assert 'shadowrocket://add/sub://' in page and 'remark=' in page and '「洛杉矶节点」' in page
+    assert env[1].get(f"/qr/{d['id']}/shadowrocket").content_type == 'image/png'
+    sub_uri = shadowrocket_sub_uri('https://example.com/s/tok+a/shadowrocket.conf', 'LA')
+    assert sub_uri.startswith('sub://') and '-' in sub_uri or '_' in sub_uri or 'remark=LA' in sub_uri
+    assert shadowrocket_import_link('https://example.com/s/tok+a/shadowrocket.conf', 'LA') == 'shadowrocket://add/' + sub_uri
+
+
 def test_devices_page_scoped_overview_fuzzy_audit(env):
     u1 = user(env, 'alice')
     u2 = user(env, 'bob')

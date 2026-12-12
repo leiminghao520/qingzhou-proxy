@@ -16,6 +16,8 @@ HY2_HOP_PORTS = os.environ.get("HY2_HOP_PORTS", "").strip()
 HY2_UP_MBPS = os.environ.get("HY2_UP_MBPS", "").strip()
 HY2_DOWN_MBPS = os.environ.get("HY2_DOWN_MBPS", "").strip()
 PUBLIC_BASE_URL = os.environ.get("HY2_PUBLIC_BASE_URL", "https://sub.lmh1103.icu")
+# Shadowrocket 一键导入分组名与控制台站点标识（可选）。
+SHADOWROCKET_TITLE = os.environ.get("HY2_SHADOWROCKET_TITLE", "").strip()
 SITE_LABEL = os.environ.get("HY2_SITE_LABEL", "").strip()
 STATS_URL = os.environ.get("HY2_STATS_URL", "http://127.0.0.1:9999")
 STATS_SECRET = os.environ.get("HY2_STATS_SECRET")

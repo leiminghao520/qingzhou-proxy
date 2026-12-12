@@ -5,9 +5,10 @@ import os
 import re
 import secrets
 import sqlite3
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pyotp
 import qrcode
@@ -16,7 +17,7 @@ from flask import Flask, abort, flash, g, make_response, redirect, render_templa
 from config import (
     DATABASE, ENCRYPTION_KEY, HELPER_PATH, HY2_DOWN_MBPS, HY2_HOP_PORTS, HY2_UP_MBPS,
     LOGIN_LIMIT, LOGIN_WINDOW_SECONDS, PUBLIC_BASE_URL, SECRET_KEY, SERVER_NAME,
-    SERVER_PORT, SESSION_COOKIE_SECURE, SITE_LABEL, STATS_SECRET, STATS_URL,
+    SERVER_PORT, SESSION_COOKIE_SECURE, SHADOWROCKET_TITLE, SITE_LABEL, STATS_SECRET, STATS_URL,
 )
 from db import audit, connect, init_db, purge_old_data
 from devices import create_device, credentials, queue_kick, retry_kicks
@@ -49,6 +50,17 @@ def safe_next(value):
     value = value or '/'
     parts = urlsplit(value or '')
     return value if not parts.scheme and not parts.netloc and value.startswith('/') and not value.startswith('//') and '\\' not in value else '/'
+
+
+def shadowrocket_sub_uri(subscription_url, title):
+    """构造 Shadowrocket 订阅导入串，保留完整 Base64 padding 供 iOS 客户端解码并携带分组备注。"""
+    encoded_url = urlsafe_b64encode(subscription_url.encode('utf-8')).decode('ascii')
+    return f'sub://{encoded_url}?remark={quote(title, safe="")}'
+
+
+def shadowrocket_import_link(subscription_url, title):
+    """生成 Shadowrocket 一键导入 URL Scheme 链接。"""
+    return f'shadowrocket://add/{shadowrocket_sub_uri(subscription_url, title)}'
 
 
 def read_client_cache(conn, backup_dir=None):
@@ -87,7 +99,7 @@ def create_app(test_config=None):
         SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
         SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE, PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SERVER_NAME_VALUE=SERVER_NAME, SERVER_PORT=SERVER_PORT, PUBLIC_BASE_URL=PUBLIC_BASE_URL.rstrip('/'),
-        SITE_LABEL=SITE_LABEL,
+        SHADOWROCKET_TITLE=SHADOWROCKET_TITLE, SITE_LABEL=SITE_LABEL,
         STATS_URL=STATS_URL, STATS_SECRET=STATS_SECRET, HELPER_PATH=HELPER_PATH, MAX_CONTENT_LENGTH=16384)
     app.config.update(test_config or {})
     app.config.setdefault('VLESS_PUBLIC_CONFIG', os.environ.get('HY2_VLESS_PUBLIC_CONFIG'))
@@ -473,6 +485,8 @@ def create_app(test_config=None):
         period = request.args.get('period', '24h')
         token = app.fernet.decrypt(device['encrypted_token']).decode()
         link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        title = app.config['SHADOWROCKET_TITLE']
+        import_link = shadowrocket_import_link(link, title) if kind == 'shadowrocket' and title else None
         vless_info = None
         if app.config['VLESS_PUBLIC_CONFIG']:
             pwd = app.fernet.decrypt(device['encrypted_password']).decode()
@@ -484,8 +498,8 @@ def create_app(test_config=None):
         except sqlite3.OperationalError:
             client_access_count = 0
         pending = g.db.execute('SELECT 1 FROM pending_kicks WHERE auth_id=?',(device['auth_id'],)).fetchone()
-        return render_template('device_detail.html',device=device,kind=kind,link=link,
-                               vless_info=vless_info,client_access_count=client_access_count,pending=pending,
+        return render_template('device_detail.html',device=device,kind=kind,link=link,import_link=import_link,
+                               shadowrocket_title=title,vless_info=vless_info,client_access_count=client_access_count,pending=pending,
                                metrics=overview(g.db,period=period,device_id=device_id),usage=device_usage(g.db,device_id))
 
     @app.get('/qr/<int:device_id>/<kind>')
@@ -495,6 +509,9 @@ def create_app(test_config=None):
         if kind not in FORMATS or not device['enabled'] or not device['user_enabled']: abort(404)
         token = app.fernet.decrypt(device['encrypted_token']).decode()
         link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        title = app.config['SHADOWROCKET_TITLE']
+        if kind == 'shadowrocket' and title:
+            link = shadowrocket_sub_uri(link, title)
         buf=io.BytesIO(); qrcode.make(link).save(buf,format='PNG'); buf.seek(0)
         return send_file(buf,mimetype='image/png',max_age=0)
 
