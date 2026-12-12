@@ -26,10 +26,11 @@
     </div>
   </div>
   <form method="get" class="filters">
+    <input type="hidden" name="period" value="{{ metrics.period }}">
     <label class="grow">客户端／配置类型
       <select name="client" data-auto-submit="true">
         {% for value, format in formats.items() %}
-        <option value="{{ value }}" {{ 'selected' if kind == value }}>{{ format[0] }}</option>
+        <option value="{{ value }}" {{ 'selected' if kind == value }}>{{ format.label }}</option>
         {% endfor %}
       </select>
     </label>
@@ -39,12 +40,15 @@
     <span class="step">2</span>
     <div>
       <h2>获取专属订阅</h2>
-      <p class="muted">{{ formats[kind][0] }}</p>
+      <p class="muted">{{ formats[kind].label }}</p>
     </div>
   </div>
+  {% if vless_enabled and not vless_info %}
+  <p class="notice warning">TCP 备用节点资料不可用，订阅暂时无法下载。仍可维护设备资料和授权。</p>
+  {% endif %}
   {% if device.enabled and device.user_enabled %}
     {% if kind == 'shadowrocket' %}
-    <p class="notice info">{% if import_link %}使用一键导入或扫码，会自动将订阅分组命名为「{{ shadowrocket_title }}」。{% else %}在 Shadowrocket 的订阅管理中添加此地址，并更新订阅。{% endif %}分流规则沿用客户端当前配置。</p>
+    <p class="notice info">{% if import_link %}一键导入和二维码携带分组备注「{{ shadowrocket_title }}」，实际名称以客户端为准。{% else %}在 Shadowrocket 的订阅管理中添加此地址，并更新订阅。{% endif %}分流规则沿用客户端当前配置。</p>
     {% elif kind == 'shadowrocket-full' %}
     <p class="notice info">下载后作为 Shadowrocket 配置文件导入，包含节点与分流。启用前检查是否需要保留已有规则。</p>
     {% elif kind == 'mihomo' %}
@@ -69,15 +73,22 @@
     <details class="qr-details">
       <summary>展开订阅地址二维码</summary>
       <img width="184" height="184" data-src="{{ url_for('qr', device_id=device.id, kind=kind) }}" alt="此设备的私有订阅地址二维码">
-      <p class="muted">{% if import_link %}用 Shadowrocket 内置扫一扫识别此二维码，即可按「{{ shadowrocket_title }}」分组导入。{% else %}二维码内容为上方地址；通用 HY2 请先下载并导入文件内的节点链接。{% endif %}</p>
+      <p class="muted">{% if import_link %}用 Shadowrocket 扫码导入，备注为「{{ shadowrocket_title }}」。{% else %}二维码内容为上方地址；通用 HY2 请先下载并导入文件内的节点链接。{% endif %}</p>
     </details>
     <details class="vless-preview">
-      <summary>节点与通道明细（{{ 'HY2 + VLESS TCP 双通道' if vless_info else 'HY2 单通道' }}）</summary>
+      <summary>节点与通道明细（{{ 'HY2 + VLESS TCP 双通道' if vless_info else ('TCP 备用节点不可用' if vless_enabled else 'HY2 单通道') }}）</summary>
       <div class="vless-preview-body">
         <div class="kv-list">
           <div class="kv-row"><span>主通道 (Hysteria 2)</span><strong class="mono">{{ config.SERVER_NAME_VALUE }}:{{ config.SERVER_PORT }}</strong></div>
-          {% if hy2_tuning_info and hy2_tuning_info.ports %}
+          {% if hy2_tuning_info and not formats[kind].tuning %}
+          <p class="muted">此格式使用单端口，不下发跳端口和带宽参数。</p>
+          {% elif hy2_tuning_info %}
+          {% if hy2_tuning_info.ports %}
           <div class="kv-row"><span>端口跳跃范围</span><strong class="mono">{{ hy2_tuning_info.ports }}</strong></div>
+          {% endif %}
+          {% if hy2_tuning_info.up or hy2_tuning_info.down %}
+          <div class="kv-row"><span>带宽提示</span><strong>↑{{ hy2_tuning_info.up or '—' }} / ↓{{ hy2_tuning_info.down or '—' }} Mbps</strong></div>
+          {% endif %}
           {% endif %}
           {% if vless_info %}
           <div class="kv-row"><span>备用通道 (VLESS Reality TCP)</span><strong class="mono">{{ vless_info.server }}:{{ vless_info.port }} · SNI {{ vless_info.server_name }}</strong></div>
@@ -98,7 +109,7 @@
   {% endif %}
 </section>
 {% set chart_endpoint = 'device_detail' %}
-{% set chart_params = {'user_id': device.user_id, 'device_id': device.id} %}
+{% set chart_params = {'user_id': device.user_id, 'device_id': device.id, 'client': kind} %}
 {% set chart_scope_query = 'device_id=' ~ device.id %}
 {% include '_chart.html' %}
 <section class="panel">

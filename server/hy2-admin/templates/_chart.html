@@ -23,6 +23,7 @@
     <div id="chart-tooltip" class="chart-tooltip" hidden></div>
     <p id="chart-empty" role="status" hidden>开始采集后，这里将显示流量趋势</p>
   </div>
+  <p class="muted" id="chart-status" role="status">{{ '统计正常更新' if metrics.fresh else '统计尚未就绪或已过期' }}</p>
   <p class="muted" id="chart-quality">{{ '数据连续' if metrics.complete else '所选时段数据不完整；缺失区间未计入用量。' }}</p>
   <details class="chart-data">
     <summary>查看趋势数据表</summary>

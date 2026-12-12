@@ -1,9 +1,10 @@
 """联动接口的权限、统计及故障隔离回归。"""
 import json
 import re
+import sqlite3
 import time
 from contextlib import closing
-from datetime import datetime,timedelta
+from datetime import datetime, timedelta, timezone
 import pytest
 from test_app import env,user,device,post,query,subscription
 from db import connect,purge_old_data
@@ -185,15 +186,21 @@ def test_recipient_validation_owner_and_immutable_key(env,tmp_path,monkeypatch):
         assert c.get('/api/client/v1/backup',headers=headers).status_code==503
 
 
-def test_usage_today_fresh_and_archive_update(env):
+def test_usage_today_fresh_and_archive_update(env, monkeypatch):
     d=device(env,user(env)['id']);headers,_=pair(env,d)
     with closing(connect(env[0].config['DATABASE'])) as conn:
-        t=datetime.utcnow()
+        t = datetime(2026, 11, 30, 16)
+        stamp = int(t.replace(tzinfo=timezone.utc).timestamp())
+        monkeypatch.setattr('client_api.now', lambda: stamp + 150)
         record_sample(conn,{d['auth_id']:{'tx':10,'rx':20}}, {},'a',t-timedelta(minutes=1))
         record_sample(conn,{d['auth_id']:{'tx':30,'rx':50}}, {},'a',t)
         rollup(conn);rollup(conn)
     r=env[1].get('/api/client/v1/usage',headers=headers).json
     assert r['fresh'] is True and r['today']['upload']==20 and r['month']['download']==30
+    assert r['today']['since'] == r['month']['since'] == '2026-12-01'
+    assert r['captured_at'] == '2026-11-30T16:00:00+00:00'
+    monkeypatch.setattr('client_api.now', lambda: stamp + 151)
+    assert env[1].get('/api/client/v1/usage', headers=headers).json['fresh'] is False
 
 
 def test_upload_size_download_timeout_and_shared_rate_limit(env,monkeypatch):
@@ -393,3 +400,66 @@ def test_backup_oversize_is_not_published(env,tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match='超过客户端同步上限'):
         backup_job.create_backup(env[0].config['DATABASE'],source,output,work_dir=tmp_path)
     assert not list(output.iterdir())
+
+
+def test_rollup_backfills_existing_samples_and_protects_partial_archive(env):
+    d = device(env, user(env)['id'])
+    with closing(connect(env[0].config['DATABASE'])) as conn:
+        # 模拟升级前已存在的采样，最老的一天只剩部分原始记录。
+        for sid, stamp in enumerate(('2026-12-09 15:59:00', '2026-12-09 16:00:00', '2026-12-10 16:00:00'), 1):
+            conn.execute("INSERT INTO metric_samples VALUES(?,?,'g',1,1)", (sid, stamp))
+            conn.execute('INSERT INTO device_samples VALUES(?,?,0,0,0,?,?)', (sid, d['id'], sid, sid * 2))
+        conn.execute("DELETE FROM settings WHERE key GLOB 'usage_day:*'")
+        conn.execute("INSERT INTO daily_usage VALUES(?,'2026-12-09',500,600,0)", (d['id'],))
+        rollup(conn)
+        assert [tuple(r) for r in conn.execute('SELECT day,upload,download,complete FROM daily_usage ORDER BY day')] == [
+            ('2026-12-09', 500, 600, 0), ('2026-12-10', 2, 4, 1), ('2026-12-11', 3, 6, 1)]
+        statements = []
+        conn.set_trace_callback(statements.append)
+        rollup(conn)
+        assert not any('metric_samples' in sql or 'device_samples' in sql for sql in statements)
+
+
+def test_rollup_midnight_and_late_device_samples_only_refresh_affected_day(env):
+    d = device(env, user(env)['id'])
+    other = device(env, d['user_id'])
+    with closing(connect(env[0].config['DATABASE'])) as conn:
+        rollup(conn)
+        assert not conn.execute('SELECT * FROM daily_usage').fetchall()
+        midnight = datetime(2026, 12, 10, 16)
+        for minutes, tx in [(-2, 2), (-1, 12), (0, 12)]:
+            record_sample(conn, {d['auth_id']: {'tx': tx, 'rx': tx * 2}}, {}, 'g', midnight + timedelta(minutes=minutes))
+            rollup(conn)
+        def totals():
+            return [tuple(r) for r in conn.execute('SELECT day,upload,download,complete FROM daily_usage '
+                                                   'WHERE device_id=? ORDER BY day', (d['id'],))]
+        assert totals() == [('2026-12-10', 10, 20, 0), ('2026-12-11', 0, 0, 1)]
+        conn.execute("INSERT INTO metric_samples VALUES(4,'2026-12-10 15:57:00','g',1,1)")
+        conn.execute('INSERT INTO device_samples VALUES(4,?,0,0,0,3,7)', (other['id'],))
+        rollup(conn)
+        # 给旧时间点补入缺失设备，随后补齐增量，不能靠最新时间或采样编号判断。
+        conn.execute('INSERT INTO device_samples VALUES(4,?,0,0,0,NULL,NULL)', (d['id'],))
+        rollup(conn)
+        conn.execute('UPDATE device_samples SET delta_tx=4,delta_rx=8 WHERE device_id=? AND sample_id=4', (d['id'],))
+        statements = []
+        conn.set_trace_callback(statements.append)
+        rollup(conn)
+        rollup(conn)
+        writes = [sql for sql in statements if sql.startswith('INSERT INTO daily_usage')]
+        assert len(writes) == 1 and '2026-12-10' in writes[0] and '2026-12-11' not in writes[0]
+        assert totals() == [('2026-12-10', 14, 28, 0), ('2026-12-11', 0, 0, 1)]
+        assert conn.execute("SELECT upload,download FROM daily_usage WHERE day='2026-12-10' AND device_id=?",
+                            (other['id'],)).fetchone()[:] == (3, 7)
+
+
+def test_rollup_retries_after_archive_write_failure(env):
+    d = device(env, user(env)['id'])
+    with closing(connect(env[0].config['DATABASE'])) as conn:
+        rollup(conn)
+        record_sample(conn, {}, {}, 'g', datetime(2026, 12, 10, 16))
+        conn.execute("CREATE TEMP TRIGGER reject_archive BEFORE INSERT ON daily_usage BEGIN SELECT RAISE(ABORT,'busy'); END")
+        with pytest.raises(sqlite3.IntegrityError, match='busy'):
+            rollup(conn)
+        conn.execute('DROP TRIGGER reject_archive')
+        rollup(conn)
+        assert conn.execute('SELECT device_id,upload,download,complete FROM daily_usage').fetchone()[:] == (d['id'], None, None, 0)

@@ -68,7 +68,8 @@
     <div id="service-cards">{{ service_cards(service) }}</div>
     <p class="muted">
       设备日常变更无需重启 Hysteria 服务。
-      {% if hy2_tuning_info and hy2_tuning_info.ports %} · 已启用端口跳跃 <span class="mono">{{ hy2_tuning_info.ports }}</span>{% endif %}
+      {% if hy2_tuning_info and hy2_tuning_info.ports %} · 支持跳端口的订阅使用 <span class="mono">{{ hy2_tuning_info.ports }}</span>{% endif %}
+      {% if hy2_tuning_info and (hy2_tuning_info.up or hy2_tuning_info.down) %} · 支持调优的订阅带宽提示 ↑{{ hy2_tuning_info.up or '—' }} / ↓{{ hy2_tuning_info.down or '—' }} Mbps{% endif %}
     </p>
   </section>
 </div>

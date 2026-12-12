@@ -1,12 +1,11 @@
 import hashlib
 import io
-import json
 import os
 import re
 import secrets
 import sqlite3
 from base64 import urlsafe_b64encode
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -14,6 +13,8 @@ import pyotp
 import qrcode
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, send_file, session, url_for
 
+from admin_queries import dashboard_data, device_page, user_data, user_page
+from admin_views import bjtime, read_client_cache, tcp_preview, unixtime
 from config import (
     DATABASE, ENCRYPTION_KEY, HELPER_PATH, HY2_DOWN_MBPS, HY2_HOP_PORTS, HY2_UP_MBPS,
     LOGIN_LIMIT, LOGIN_WINDOW_SECONDS, PUBLIC_BASE_URL, SECRET_KEY, SERVER_NAME,
@@ -24,17 +25,10 @@ from devices import create_device, credentials, queue_kick, retry_kicks
 from helper import OperationsHelper
 from metrics import overview, device_usage
 from security import LoginLimiter, PH, csrf_token, login_required, make_fernet, require_csrf, valid_totp
-from subscriptions import hy2_tuning, render_subscription
-from vless import node as vless_node, public_settings, uri as vless_uri
+from subscription_options import FORMATS, hy2_tuning
+from subscriptions import render_subscription
+from vless import node as vless_node, public_settings
 
-FORMATS = {
-    'qingzhou': ('轻舟完整配置（节点、规则及资产）', 'qingzhou.json'),
-    'shadowrocket': ('Shadowrocket 节点订阅', 'shadowrocket.conf'),
-    'shadowrocket-full': ('Shadowrocket 完整配置', 'shadowrocket-full.conf'),
-    'mihomo': ('Mihomo / Clash 完整配置', 'mihomo.yaml'),
-    'sing-box': ('sing-box 完整配置', 'sing-box.json'),
-    'hy2': ('通用 HY2 节点', 'hy2.txt'),
-}
 PLATFORMS = ('iOS / iPadOS', 'Android', 'macOS', 'Windows', 'Linux', '其他')
 CLIENTS = {'qingzhou':'轻舟代理','shadowrocket':'Shadowrocket', 'mihomo':'Clash Verge / Mihomo', 'sing-box':'sing-box',
            'hiddify':'Hiddify', 'nekobox':'NekoBox', 'v2rayn':'v2rayN', 'hy2':'其他 HY2 客户端'}
@@ -61,35 +55,6 @@ def shadowrocket_sub_uri(subscription_url, title):
 def shadowrocket_import_link(subscription_url, title):
     """生成 Shadowrocket 一键导入 URL Scheme 链接。"""
     return f'shadowrocket://add/{shadowrocket_sub_uri(subscription_url, title)}'
-
-
-def read_client_cache(conn, backup_dir=None):
-    """只读读取客户端缓存的节点状态、云账单与本地加密备份摘要。"""
-    cache = {'status': None, 'billing': None, 'backup': None}
-    try:
-        rows = conn.execute("SELECT key, value, captured_at FROM client_cache WHERE key IN ('status', 'billing')").fetchall()
-        for row in rows:
-            try:
-                cache[row['key']] = {'captured_at': row['captured_at'], 'data': json.loads(row['value'])}
-            except (ValueError, TypeError):
-                continue
-    except sqlite3.OperationalError:
-        pass
-    try:
-        recipient_set = conn.execute("SELECT 1 FROM settings WHERE key='backup_recipient'").fetchone() is not None
-    except sqlite3.OperationalError:
-        recipient_set = False
-    latest = None
-    if backup_dir:
-        latest_path = Path(backup_dir) / 'latest.json'
-        try:
-            if latest_path.exists():
-                latest = json.loads(latest_path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            latest = None
-    if recipient_set or latest:
-        cache['backup'] = {'configured': recipient_set, 'latest': latest}
-    return cache
 
 
 def create_app(test_config=None):
@@ -162,21 +127,8 @@ def create_app(test_config=None):
             index += 1
         return f'{value:.1f} {units[index]}'
 
-    @app.template_filter('bjtime')
-    def bjtime(value):
-        if not value:
-            return '尚无记录'
-        dt = datetime.fromisoformat(value)
-        if dt.tzinfo is not None:
-            dt = dt.replace(tzinfo=None)
-        return (dt + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
-
-    @app.template_filter('unixtime')
-    def unixtime(value):
-        if not value:
-            return '尚无记录'
-        dt = datetime.fromtimestamp(int(value), timezone.utc).replace(tzinfo=None)
-        return (dt + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+    app.add_template_filter(bjtime)
+    app.add_template_filter(unixtime)
 
     @app.errorhandler(400)
     @app.errorhandler(403)
@@ -294,12 +246,8 @@ def create_app(test_config=None):
     @login_required
     def dashboard():
         metrics = overview(g.db, request.args.get('period', '24h'))
-        counts = dict(g.db.execute('SELECT COUNT(*) total,COALESCE(SUM(enabled),0) enabled FROM proxy_users').fetchone())
-        count_devices = g.db.execute('SELECT COUNT(*) FROM devices').fetchone()[0]
-        users = g.db.execute('SELECT u.*,COUNT(d.id) device_count FROM proxy_users u LEFT JOIN devices d ON d.user_id=u.id GROUP BY u.id ORDER BY u.role,u.username LIMIT 8').fetchall()
-        recent_audit = g.db.execute('SELECT action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 5').fetchall()
-        return render_template('dashboard.html', metrics=metrics, counts=counts, device_count=count_devices,
-                               users=users, recent_audit=recent_audit, service=service_status())
+        return render_template('dashboard.html', metrics=metrics, service=service_status(),
+                               **dashboard_data(g.db))
 
     def service_status():
         try:
@@ -311,8 +259,6 @@ def create_app(test_config=None):
     @login_required
     def api_overview():
         period = request.args.get('period', '24h')
-        if period not in ('24h', '7d', '30d'):
-            period = '24h'
         raw_uid = request.args.get('user_id', '').strip()
         raw_did = request.args.get('device_id', '').strip()
         user_id = None
@@ -354,28 +300,7 @@ def create_app(test_config=None):
             return redirect(url_for('user_detail',user_id=uid))
         q = request.args.get('q','')[:80]
         status = request.args.get('status','')
-        where = ' WHERE (u.username LIKE ? OR u.display_name LIKE ?)'
-        params = ['%'+q+'%']*2
-        if status in ('0','1'):
-            where += ' AND u.enabled=?'; params.append(int(status))
-        total_users = g.db.execute('SELECT COUNT(*) FROM proxy_users u'+where, params).fetchone()[0]
-        per_page = 20
-        total_pages = max(1, (total_users + per_page - 1) // per_page)
-        page = request.args.get('page', 1, type=int) or 1
-        page = min(max(page, 1), total_pages)
-        query = (
-            'SELECT u.*, COUNT(DISTINCT d.id) device_count, MAX(d.last_online_at) last_online_at, '
-            'SUM(agg.total_rx) total_rx, SUM(agg.total_tx) total_tx '
-            'FROM proxy_users u '
-            'LEFT JOIN devices d ON d.user_id=u.id '
-            'LEFT JOIN (SELECT device_id, SUM(delta_rx) total_rx, SUM(delta_tx) total_tx FROM device_samples GROUP BY device_id) agg '
-            'ON agg.device_id=d.id'
-        )
-        rows = g.db.execute(query+where+' GROUP BY u.id ORDER BY u.role,u.username LIMIT ? OFFSET ?',
-                            params+[per_page, (page-1)*per_page]).fetchall()
-        owner_exists = bool(g.db.execute("SELECT 1 FROM proxy_users WHERE role='owner'").fetchone())
-        return render_template('users.html', users=rows, q=q, status=status, owner_exists=owner_exists,
-                               page=page, total_pages=total_pages, total_users=total_users)
+        return render_template('users.html', **user_page(g.db, q, status, request.args.get('page', 1, type=int)))
 
     @app.get('/devices')
     @login_required
@@ -383,40 +308,9 @@ def create_app(test_config=None):
         q = request.args.get('q', '').strip()[:80]
         status = request.args.get('status', '')
         platform = request.args.get('platform', '')
-        clauses, params = [], []
-        if q:
-            clauses.append('(d.name LIKE ? OR d.auth_id LIKE ? OR d.note LIKE ? OR u.username LIKE ? OR u.display_name LIKE ?)')
-            params.extend(['%' + q + '%'] * 5)
-        if status == 'enabled':
-            clauses.append('d.enabled=1 AND u.enabled=1')
-        elif status == 'disabled':
-            clauses.append('(d.enabled=0 OR u.enabled=0)')
-        elif status == 'pending':
-            clauses.append('EXISTS(SELECT 1 FROM pending_kicks k WHERE k.auth_id=d.auth_id)')
-        if platform in PLATFORMS:
-            clauses.append('d.platform=?')
-            params.append(platform)
-        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
-        base_from = 'FROM devices d JOIN proxy_users u ON u.id=d.user_id'
-        total_devices = g.db.execute('SELECT COUNT(*) ' + base_from + where, params).fetchone()[0]
-        per_page = 20
-        total_pages = max(1, (total_devices + per_page - 1) // per_page)
-        page = request.args.get('page', 1, type=int) or 1
-        page = min(max(page, 1), total_pages)
-        sample_info = overview(g.db)
-        rows = g.db.execute(
-            'SELECT d.*, u.username, u.display_name user_name, u.enabled user_enabled, u.role user_role, '
-            'EXISTS(SELECT 1 FROM pending_kicks k WHERE k.auth_id=d.auth_id) pending, '
-            'agg.total_rx, agg.total_tx, COALESCE(cur.online, 0) online_now '
-            + base_from +
-            ' LEFT JOIN (SELECT device_id, SUM(delta_rx) total_rx, SUM(delta_tx) total_tx FROM device_samples GROUP BY device_id) agg ON agg.device_id=d.id '
-            'LEFT JOIN device_samples cur ON cur.device_id=d.id AND cur.sample_id=(SELECT id FROM metric_samples WHERE ok=1 ORDER BY captured_at DESC LIMIT 1)'
-            + where + ' ORDER BY (d.last_online_at IS NULL), d.last_online_at DESC, d.id DESC LIMIT ? OFFSET ?',
-            params + [per_page, (page - 1) * per_page],
-        ).fetchall()
-        return render_template('devices.html', devices=rows, q=q, status=status, platform=platform,
-                               page=page, total_pages=total_pages, total_devices=total_devices,
-                               sample_fresh=sample_info['fresh'])
+        if platform not in PLATFORMS:
+            platform = ''
+        return render_template('devices.html', **device_page(g.db, q, status, platform, request.args.get('page', 1, type=int)))
 
     @app.route('/users/<int:user_id>', methods=['GET','POST'])
     @login_required
@@ -442,12 +336,8 @@ def create_app(test_config=None):
             else:
                 flash('用户信息已更新','success')
             return redirect(url_for('user_detail',user_id=user_id))
-        rows = g.db.execute('SELECT d.*,EXISTS(SELECT 1 FROM pending_kicks k WHERE k.auth_id=d.auth_id) pending FROM devices d WHERE user_id=? ORDER BY id',(user_id,)).fetchall()
-        usage = {row['id']:device_usage(g.db,row['id']) for row in rows}
-        logs = g.db.execute('SELECT * FROM audit_log WHERE target=? OR target IN (SELECT auth_id FROM devices WHERE user_id=?) ORDER BY id DESC LIMIT 10',(user['username'],user_id)).fetchall()
-        legacy = g.db.execute('SELECT COUNT(*) count, MAX(captured_at) last FROM traffic_snapshots WHERE username=?',(user['username'],)).fetchone()
-        period = request.args.get('period', '24h')
-        return render_template('user_detail.html',user=user,devices=rows,usage=usage,entries=logs,legacy=legacy,metrics=overview(g.db,period=period,user_id=user_id))
+        return render_template('user_detail.html', user=user, metrics=overview(g.db, request.args.get('period', '24h'), user_id=user_id),
+                               **user_data(g.db, user))
 
     @app.post('/users/<int:user_id>/devices')
     @login_required
@@ -488,15 +378,10 @@ def create_app(test_config=None):
         if kind not in FORMATS: kind='hy2'
         period = request.args.get('period', '24h')
         token = app.fernet.decrypt(device['encrypted_token']).decode()
-        link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind].filename
         title = app.config['SHADOWROCKET_TITLE']
         import_link = shadowrocket_import_link(link, title) if kind == 'shadowrocket' and title else None
-        vless_info = None
-        if app.config['VLESS_PUBLIC_CONFIG']:
-            pwd = app.fernet.decrypt(device['encrypted_password']).decode()
-            tcp = vless_node(public_settings(app.config['VLESS_PUBLIC_CONFIG']), device['auth_id'], pwd, device['name'])
-            if tcp:
-                vless_info = {**tcp, 'uri': vless_uri(tcp)}
+        vless_info = tcp_preview(app.config['VLESS_PUBLIC_CONFIG'], device, app.fernet)
         try:
             client_access_count = g.db.execute('SELECT COUNT(*) FROM client_access WHERE device_id=?', (device_id,)).fetchone()[0]
         except sqlite3.OperationalError:
@@ -512,7 +397,7 @@ def create_app(test_config=None):
         device = device_row(device_id)
         if kind not in FORMATS or not device['enabled'] or not device['user_enabled']: abort(404)
         token = app.fernet.decrypt(device['encrypted_token']).decode()
-        link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
+        link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind].filename
         title = app.config['SHADOWROCKET_TITLE']
         if kind == 'shadowrocket' and title:
             link = shadowrocket_sub_uri(link, title)
@@ -521,17 +406,21 @@ def create_app(test_config=None):
 
     @app.get('/s/<token>/<path:fmt>')
     def public_subscription(token,fmt):
-        kind = next((key for key,value in FORMATS.items() if value[1]==fmt),None)
+        kind = next((key for key,value in FORMATS.items() if value.filename==fmt),None)
         if kind is None or len(token)>128: abort(404)
         row = g.db.execute('SELECT d.* FROM devices d JOIN proxy_users u ON u.id=d.user_id '
                            'WHERE d.token_hash=? AND d.enabled=1 AND u.enabled=1',(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
         if not row: abort(404)
         password = app.fernet.decrypt(row['encrypted_password']).decode()
-        tcp_node = vless_node(public_settings(app.config['VLESS_PUBLIC_CONFIG']), row['auth_id'], password, row['name'])
+        try:
+            settings = public_settings(app.config['VLESS_PUBLIC_CONFIG'])
+        except (OSError, ValueError):
+            return 'TCP 备用节点资料不可用，暂时无法生成订阅。', 503, {'Content-Type': 'text/plain; charset=utf-8'}
+        tcp_node = vless_node(settings, row['auth_id'], password, row['name'])
         body = render_subscription(kind,row['auth_id'],app.config['SERVER_NAME_VALUE'],app.config['SERVER_PORT'],
                                    password,display_name=row['name'],vless=tcp_node,tuning=app.config['HY2_TUNING'])
         response=make_response(body)
-        response.headers['Content-Type']={'qingzhou':'application/json; charset=utf-8','sing-box':'application/json; charset=utf-8','mihomo':'application/yaml; charset=utf-8'}.get(kind,'text/plain; charset=utf-8')
+        response.headers['Content-Type'] = FORMATS[kind].mime + '; charset=utf-8'
         # 仅返回当前设备留存的已观测用量；缺失采样不补零，也不虚构配额或到期时间。
         usage = device_usage(g.db, row['id'])
         fields = [f'{name}={usage[key]}' for name, key in (('upload', 'tx'), ('download', 'rx'))

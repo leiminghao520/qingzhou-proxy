@@ -1,13 +1,14 @@
 """轻舟联动接口：独立授权、只读展示与受限测速。"""
 import hashlib
-import json
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from flask import Blueprint, abort, current_app, g, request, session, stream_with_context, Response, send_file, render_template, flash, redirect, url_for
+from client_cache import parse_cache, parse_timestamp, read_manifest
 from db import audit
+from metrics import latest_sample
 from security import login_required, require_csrf
 
 SCHEMA = """
@@ -22,8 +23,7 @@ def digest(value): return hashlib.sha256(value.encode()).hexdigest()
 def now(): return int(time.time())
 def utc_stamp(value):
     if not value:return None
-    stamp=datetime.fromisoformat(value)
-    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).isoformat()
+    return parse_timestamp(value).isoformat()
 
 def limited(bucket, count, seconds):
     stamp = now()
@@ -58,19 +58,34 @@ def cached(key, max_age):
     row = g.db.execute('SELECT * FROM client_cache WHERE key=?', (key,)).fetchone()
     if not row: return {'state':'unconfigured', 'captured_at':None, 'data':None}
     return {'state':'fresh' if now()-row['captured_at'] <= max_age else 'stale',
-            'captured_at':row['captured_at'], 'data':json.loads(row['value'])}
+            **parse_cache(row)}
 
 def rollup(conn):
-    # 只刷新今日汇总，已经归档的日期不因原始采样清理而减少。
-    today = (datetime.now(timezone.utc)+timedelta(hours=8)).strftime('%Y-%m-%d')
-    rows = conn.execute("SELECT s.device_id,date(m.captured_at,'+8 hours') day,SUM(s.delta_tx) up,SUM(s.delta_rx) down,"
-                        'MIN(CASE WHEN s.delta_tx IS NULL OR s.delta_rx IS NULL OR m.complete=0 THEN 0 ELSE 1 END) complete '
-                        'FROM device_samples s JOIN metric_samples m ON m.id=s.sample_id GROUP BY s.device_id,day').fetchall()
-    for r in rows:
-        old = conn.execute('SELECT 1 FROM daily_usage WHERE device_id=? AND day=?', (r['device_id'],r['day'])).fetchone()
-        if old and r['day'] != today: continue
-        conn.execute('INSERT OR REPLACE INTO daily_usage VALUES(?,?,?,?,?)', (r['device_id'],r['day'],r['up'],r['down'],r['complete']))
-    conn.commit()
+    # 消费标记和写归档必须原子完成，避免并发采样或失败重试漏掉一天。
+    with conn:
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        initialized = conn.execute("SELECT 1 FROM settings WHERE key='usage_backfilled'").fetchone()
+        if not initialized:
+            conn.execute("INSERT OR IGNORE INTO settings(key,value) "
+                         "SELECT DISTINCT 'usage_day:' || date(captured_at,'+8 hours'), '1' FROM metric_samples")
+            conn.execute("INSERT INTO settings VALUES('usage_backfilled','1')")
+        pending = conn.execute("SELECT key FROM settings WHERE key GLOB 'usage_day:*'").fetchall()
+        for row in pending:
+            day = row['key'].removeprefix('usage_day:')
+            # 先限定 UTC 半开区间再查设备。留存边界可能仅剩半日，不能用残缺采样缩减历史归档。
+            conn.execute(
+                'INSERT INTO daily_usage(device_id,day,upload,download,complete) '
+                'SELECT s.device_id, ?, SUM(s.delta_tx), SUM(s.delta_rx), '
+                'MIN(CASE WHEN s.delta_tx IS NULL OR s.delta_rx IS NULL OR m.complete=0 THEN 0 ELSE 1 END) '
+                'FROM metric_samples m CROSS JOIN device_samples s ON s.sample_id=m.id '
+                "WHERE m.captured_at>=datetime(?,'-8 hours') AND m.captured_at<datetime(?,'+16 hours') "
+                'GROUP BY s.device_id ON CONFLICT(device_id,day) DO UPDATE SET '
+                'upload=excluded.upload, download=excluded.download, complete=excluded.complete '
+                'WHERE (daily_usage.upload IS NULL OR excluded.upload>=daily_usage.upload) '
+                'AND (daily_usage.download IS NULL OR excluded.download>=daily_usage.download)', (day, day, day))
+            conn.execute('DELETE FROM settings WHERE key=?', (row['key'],))
+
 
 def usage(conn, device_id, start=None):
     where, params = 'device_id=?', [device_id]
@@ -136,9 +151,9 @@ def status(): return cached('status',150)
 @api.get('/api/client/v1/usage')
 @authorized()
 def device_usage():
-    day = (datetime.now(timezone.utc)+timedelta(hours=8)).strftime('%Y-%m-%d')
-    r = g.db.execute('SELECT captured_at,ok FROM metric_samples ORDER BY captured_at DESC LIMIT 1').fetchone()
-    fresh = bool(r and r['ok'] and now()-int(datetime.fromisoformat(r['captured_at']).replace(tzinfo=timezone.utc).timestamp())<=150)
+    current = datetime.fromtimestamp(now(), timezone.utc).replace(tzinfo=None)
+    day = (current + timedelta(hours=8)).strftime('%Y-%m-%d')
+    r, fresh = latest_sample(g.db, current)
     return {'source':'hysteria_observed','timezone':'Asia/Shanghai','captured_at':utc_stamp(r['captured_at']) if r else None,'fresh':fresh,
             'today':usage(g.db,g.client['id'],day),'month':usage(g.db,g.client['id'],day[:7]+'-01'),'retained':usage(g.db,g.client['id'])}
 
@@ -196,15 +211,11 @@ def backup_recipient():
     return {'ok':True}
 
 def backup_manifest():
-    import re
-    path = Path(current_app.config['CLIENT_BACKUP_DIR'])/'latest.json'
-    if not path.exists(): return None
-    try: v = json.loads(path.read_text())
-    except (OSError,ValueError): abort(503)
-    if not isinstance(v,dict): abort(503)
-    if not isinstance(v.get('name'),str): abort(503)
-    if not re.fullmatch(r'backup-[0-9]{8}T[0-9]{6}Z\.tar\.age',v.get('name','')): abort(503)
-    return v
+    try:
+        return read_manifest(current_app.config['CLIENT_BACKUP_DIR'])
+    except (OSError, ValueError):
+        abort(503)
+
 
 @api.get('/api/client/v1/backup')
 @authorized(owner=True)

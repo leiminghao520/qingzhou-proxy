@@ -13,7 +13,19 @@ def device_uuid(auth_id, password):
 
 
 def public_settings(path):
-    return json.loads(Path(path).read_text()) if path else None
+    if not path:
+        return None
+    value = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(value, dict):
+        raise ValueError('VLESS 公开参数必须是对象')
+    for key in ('server', 'server_name', 'public_key', 'short_id'):
+        text = value.get(key)
+        if not isinstance(text, str) or not text.strip() or any(c in text for c in '\r\n,'):
+            raise ValueError('VLESS 公开参数缺失或无效')
+    port = value.get('port')
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('VLESS 端口无效')
+    return value
 
 
 def node(settings, auth_id, password, label):

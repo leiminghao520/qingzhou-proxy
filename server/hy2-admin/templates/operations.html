@@ -23,8 +23,8 @@
     {% endif %}
   </div>
   {{ service_cards(service) }}
-  {% if hy2_tuning_info and hy2_tuning_info.ports %}
-  <p class="muted">HY2 端口跳跃：<span class="mono">{{ hy2_tuning_info.ports }}</span>{% if hy2_tuning_info.up or hy2_tuning_info.down %} · 带宽提示 ↑{{ hy2_tuning_info.up or '—' }} / ↓{{ hy2_tuning_info.down or '—' }} Mbps{% endif %}</p>
+  {% if hy2_tuning_info %}
+  <p class="muted">HY2 调优（Shadowrocket 完整配置除外）{% if hy2_tuning_info.ports %} · 端口跳跃 <span class="mono">{{ hy2_tuning_info.ports }}</span>{% endif %}{% if hy2_tuning_info.up or hy2_tuning_info.down %} · 带宽提示 ↑{{ hy2_tuning_info.up or '—' }} / ↓{{ hy2_tuning_info.down or '—' }} Mbps{% endif %}</p>
   {% endif %}
 </section>
 
@@ -84,7 +84,7 @@
         <div class="kv-row"><span>最新归档</span><strong class="mono">{{ bk.name }}</strong></div>
         <div class="kv-row"><span>创建时间</span><strong>{{ bk.created_at|bjtime }}</strong></div>
         <div class="kv-row"><span>归档大小</span><strong>{{ bk.size|bytes }}</strong></div>
-        <div class="kv-row"><span>格式版本</span><strong class="mono">{{ bk.format or 'age-tar-v1' }}</strong></div>
+        <div class="kv-row"><span>格式版本</span><strong class="mono">{{ bk.format or '—' }}</strong></div>
       </div>
     {% else %}
       <p class="muted">尚无本地加密备份记录。</p>
@@ -97,25 +97,23 @@
 <section class="panel">
   <div class="panel-head">
     <div>
-      <h2>云流量包与实例账单</h2>
+      <h2>实例流量包</h2>
       <p class="muted">实例 {{ bl.instance_id }} · 采集于 {{ cache.billing.captured_at|unixtime }}</p>
     </div>
     <span class="badge">{{ bl.resource_type|upper }}</span>
   </div>
   {% for pkg in bl.packages or [] %}
-  {% set total_gb = pkg.total_gb or 0 %}
-  {% set rem_gb = pkg.remaining_gb or 0 %}
-  {% set used_gb = [0, total_gb - rem_gb]|max %}
-  {% set pct = ((used_gb / total_gb) * 100)|round(1) if total_gb > 0 else 0 %}
   <div class="package-box">
     <div class="package-head">
-      <strong>流量包 <span class="mono">{{ pkg.id }}</span></strong>
-      <span class="tabular">剩余 {{ '%.1f'|format(rem_gb) }} GiB / 总计 {{ '%.1f'|format(total_gb) }} GiB（已用 {{ pct }}%）</span>
+      <strong>流量包 <span class="mono">{{ pkg.id or '—' }}</span></strong>
+      <span class="tabular">剩余 {{ pkg.remaining }} / 总计 {{ pkg.total }}{% if pkg.percent is not none %}（已用 {{ pkg.percent }}%）{% endif %}</span>
     </div>
-    <progress class="quota-progress" max="100" value="{{ pct }}">{{ pct }}%</progress>
+    {% if pkg.percent is not none %}
+    <progress class="quota-progress" max="100" value="{{ pkg.percent }}">{{ pkg.percent }}%</progress>
+    {% endif %}
     <div class="package-meta">
       <span>周期：{{ pkg.cycle or '—' }}</span>
-      <span>状态：{{ pkg.status or '正常' }}</span>
+      <span>状态：{{ pkg.status or '—' }}</span>
     </div>
   </div>
   {% else %}

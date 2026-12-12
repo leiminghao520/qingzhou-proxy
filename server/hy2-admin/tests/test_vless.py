@@ -319,3 +319,24 @@ def test_full_subscription_rejects_invalid_template(monkeypatch, content):
     import subscriptions
     monkeypatch.setattr(subscriptions, 'Path', lambda *args: Mock(resolve=lambda:Mock(with_name=lambda name:Mock(read_bytes=lambda:content))))
     with pytest.raises(ValueError): render_subscription('qingzhou', 'a', 'x', 443, 'b')
+
+
+@pytest.mark.parametrize('content', [None, '{', 'null', '[]', '{}', json.dumps({**SETTINGS, 'port': 0}),
+                                     json.dumps({**SETTINGS, 'server_name': None})])
+def test_bad_public_settings_keep_device_editable_and_reject_subscription(env, tmp_path, content):
+    d = device(env, user(env)['id'])
+    path = tmp_path / 'broken.json'
+    if content is not None:
+        path.write_text(content)
+    env[0].config['VLESS_PUBLIC_CONFIG'] = path
+    url = f"/users/{d['user_id']}/devices/{d['id']}"
+    detail = env[1].get(url)
+    assert detail.status_code == 200 and 'TCP 备用节点不可用' in detail.text
+    assert 'HY2 单通道' not in detail.text and '保存资料' in detail.text
+    assert post(env, url, action='edit', name='Renamed', platform='macOS', client='hy2').status_code == 302
+    assert 'Renamed' in env[1].get(url).text
+    for fmt in ('hy2.txt', 'qingzhou.json', 'mihomo.yaml', 'sing-box.json', 'shadowrocket.conf', 'shadowrocket-full.conf'):
+        response = subscription(env, d, fmt)
+        assert response.status_code == 503 and 'TCP 备用节点资料不可用' in response.text
+        assert 'hysteria2://' not in response.text and '资料已保存' not in response.text
+        assert 'Content-Disposition' not in response.headers

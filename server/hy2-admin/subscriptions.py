@@ -5,34 +5,8 @@ import re
 from urllib.parse import quote
 
 import yaml
+from subscription_options import FORMATS, hy2_tuning as hy2_tuning
 from vless import uri as vless_uri
-
-
-_PORT_RANGE = re.compile(r"^\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*$")
-
-
-def hy2_tuning(ports="", up_mbps="", down_mbps=""):
-    """校验 HY2 传输调优参数；全部为空返回 None，表示订阅输出保持原样。"""
-    ports = (ports or "").strip()
-    up_mbps = str(up_mbps or "").strip()
-    down_mbps = str(down_mbps or "").strip()
-    if not (ports or up_mbps or down_mbps):
-        return None
-    if ports:
-        if not _PORT_RANGE.match(ports):
-            raise ValueError("HY2_HOP_PORTS 格式无效")
-        for part in ports.split(","):
-            start, _, end = part.partition("-")
-            low, high = int(start), int(end or start)
-            if not (1 <= low <= high <= 65535):
-                raise ValueError("HY2_HOP_PORTS 端口超出范围")
-    values = {}
-    for key, value in (("up", up_mbps), ("down", down_mbps)):
-        if value:
-            if not value.isdigit() or not (1 <= int(value) <= 100000):
-                raise ValueError("HY2 带宽必须是 1-100000 的整数 Mbps")
-            values[key] = int(value)
-    return {"ports": ports or None, "up": values.get("up"), "down": values.get("down")}
 
 
 def _hy2_uri(username, server, port, password, sni, label, tuning=None):
@@ -52,11 +26,18 @@ def _hy2_uri(username, server, port, password, sni, label, tuning=None):
     )
 
 
-def _shadowrocket_config(server, port, auth, sni, label):
-    # Shadowrocket's line-oriented format does not quote names. Keep the
-    # display label readable while preventing delimiters/newlines from
-    # changing the generated configuration structure.
+def _shadowrocket_config(server, port, auth, sni, label, vless):
+    # 行式配置不能引用名称，先替换分隔符和换行。
     node_name = re.sub(r"[\r\n,=]+", "_", label).strip() or "HY2"
+    nodes = [f"{node_name} = hysteria2, {server}, {int(port)}, auth={auth}, peer={sni}, udp=1"]
+    choices = [node_name]
+    if vless:
+        name = re.sub(r'[\r\n,=]+', '_', vless['name']).strip()
+        line = (f"{name} = vless, {vless['server']}, {vless['port']}, username={vless['uuid']}, "
+                f"tls=true, peer={vless['server_name']}, reality-pbk={vless['public_key']}, "
+                f"reality-sid={vless['short_id']}, flow=xtls-rprx-vision, udp=1")
+        nodes.insert(0, line)
+        choices.append(name)
     return "\n".join(
         (
             "[General]",
@@ -67,10 +48,10 @@ def _shadowrocket_config(server, port, auth, sni, label):
             "skip-proxy = 127.0.0.1, localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
             "",
             "[Proxy]",
-            f"{node_name} = hysteria2, {server}, {int(port)}, auth={auth}, peer={sni}, udp=1",
+            *nodes,
             "",
             "[Proxy Group]",
-            f"PROXY = select, {node_name}",
+            "PROXY = select, " + ", ".join(choices),
             "",
             "[Rule]",
             "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
@@ -82,6 +63,28 @@ def _shadowrocket_config(server, port, auth, sni, label):
             "",
         )
     )
+
+
+def _mihomo_node(server, port, auth, sni, label, tuning):
+    proxy = {
+        "name": label,
+        "type": "hysteria2",
+        "server": server,
+        "port": int(port),
+        "password": auth,
+        "sni": sni,
+        "skip-cert-verify": False,
+        "udp": True,
+    }
+    if tuning:
+        # Mihomo：ports 为跳跃端口列表，up/down 启用 Brutal 拥塞控制。
+        if tuning.get("ports"):
+            proxy["ports"] = tuning["ports"]
+        if tuning.get("up"):
+            proxy["up"] = f"{tuning['up']} Mbps"
+        if tuning.get("down"):
+            proxy["down"] = f"{tuning['down']} Mbps"
+    return proxy
 
 
 def _mihomo_config(server, port, auth, sni, label, tuning=None):
@@ -126,16 +129,7 @@ def _mihomo_config(server, port, auth, sni, label, tuning=None):
             },
         },
         "proxies": [
-            {
-                "name": label,
-                "type": "hysteria2",
-                "server": server,
-                "port": int(port),
-                "password": auth,
-                "sni": sni,
-                "skip-cert-verify": False,
-                "udp": True,
-            }
+            _mihomo_node(server, port, auth, sni, label, tuning)
         ],
         "proxy-groups": [
             {"name": "PROXY", "type": "select", "proxies": [label, "DIRECT"]}
@@ -150,19 +144,34 @@ def _mihomo_config(server, port, auth, sni, label, tuning=None):
             "MATCH,PROXY",
         ],
     }
+    return config
+
+
+def _sing_box_node(server, port, auth, sni, tuning):
+    outbound = {
+        "type": "hysteria2",
+        "tag": "proxy",
+        "server": server,
+        "server_port": int(port),
+        "password": auth,
+        "tls": {"enabled": True, "server_name": sni},
+    }
     if tuning:
-        # Mihomo：ports 为跳跃端口列表，up/down 启用 Brutal 拥塞控制。
-        proxy = config["proxies"][0]
+        # sing-box：server_ports 与 server_port 冲突，设置跳跃端口时移除单端口。
         if tuning.get("ports"):
-            proxy["ports"] = tuning["ports"]
+            outbound.pop("server_port")
+            outbound["server_ports"] = [part.replace("-", ":") if "-" in part else f"{part}:{part}"
+                                        for part in tuning["ports"].split(",")]
+            outbound["hop_interval"] = "60s"
+            outbound["hop_interval_max"] = "180s"
         if tuning.get("up"):
-            proxy["up"] = f"{tuning['up']} Mbps"
+            outbound["up_mbps"] = tuning["up"]
         if tuning.get("down"):
-            proxy["down"] = f"{tuning['down']} Mbps"
-    return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+            outbound["down_mbps"] = tuning["down"]
+    return outbound
 
 
-def _sing_box_config(server, port, auth, sni, label, tuning=None):
+def _sing_box_config(server, port, auth, sni, tuning=None):
     config = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
@@ -201,14 +210,7 @@ def _sing_box_config(server, port, auth, sni, label, tuning=None):
             }
         ],
         "outbounds": [
-            {
-                "type": "hysteria2",
-                "tag": "proxy",
-                "server": server,
-                "server_port": int(port),
-                "password": auth,
-                "tls": {"enabled": True, "server_name": sni},
-            },
+            _sing_box_node(server, port, auth, sni, tuning),
             {"type": "direct", "tag": "direct"},
         ],
         "route": {
@@ -245,23 +247,10 @@ def _sing_box_config(server, port, auth, sni, label, tuning=None):
         },
         "experimental": {"cache_file": {"enabled": True}},
     }
-    if tuning:
-        # sing-box：server_ports 与 server_port 冲突，设置跳跃端口时移除单端口。
-        outbound = config["outbounds"][0]
-        if tuning.get("ports"):
-            outbound.pop("server_port")
-            outbound["server_ports"] = [part.replace("-", ":") if "-" in part else f"{part}:{part}"
-                                        for part in tuning["ports"].split(",")]
-            outbound["hop_interval"] = "60s"
-            outbound["hop_interval_max"] = "180s"
-        if tuning.get("up"):
-            outbound["up_mbps"] = tuning["up"]
-        if tuning.get("down"):
-            outbound["down_mbps"] = tuning["down"]
-    return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    return config
 
 
-def _qingzhou_config(username, server, port, password, sni, label, tuning=None):
+def _qingzhou_config(nodes):
     # 规则模板只包含配置和资产，设备密码在受令牌保护的订阅响应中动态生成。
     path = Path(__file__).resolve().with_name("qingzhou-default.json")
     content = path.read_bytes()
@@ -271,66 +260,63 @@ def _qingzhou_config(username, server, port, password, sni, label, tuning=None):
     if template.get("version") != 1 or not template.get("rules"):
         raise ValueError("invalid qingzhou template")
     configuration = json.dumps(template, ensure_ascii=False, separators=(",", ":"))
-    return json.dumps({
+    return {
         "format": "qingzhou.subscription", "version": 1,
         "name": "轻舟 VPS 完整配置",
         "revision": hashlib.sha256(configuration.encode("utf-8")).hexdigest(),
         "configurationJSON": configuration,
-        "nodes": [_hy2_uri(username, server, port, password, sni, label, tuning)],
-    }, ensure_ascii=False, separators=(",", ":")) + "\n"
+        "nodes": nodes,
+    }
+
+
+def _mihomo_tcp(vless):
+    return {
+        "name": vless["name"], "type": "vless", "server": vless["server"],
+        "port": vless["port"], "uuid": vless["uuid"], "network": "tcp", "tls": True,
+        "flow": "xtls-rprx-vision", "servername": vless["server_name"], "client-fingerprint": "chrome",
+        "reality-opts": {"public-key": vless["public_key"], "short-id": vless["short_id"]}, "udp": True,
+    }
+
+
+def _sing_box_tcp(vless):
+    return {
+        "type": "vless", "tag": "vless-tcp", "server": vless["server"],
+        "server_port": vless["port"], "uuid": vless["uuid"], "flow": "xtls-rprx-vision",
+        "tls": {
+            "enabled": True, "server_name": vless["server_name"],
+            "utls": {"enabled": True, "fingerprint": "chrome"},
+            "reality": {"enabled": True, "public_key": vless["public_key"], "short_id": vless["short_id"]},
+        },
+    }
 
 
 def render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None, vless=None, tuning=None):
-    body = _render_subscription(kind, username, server, port, password, tls_sni, display_name, tuning)
-    if vless is None:
-        return body
-    if kind in ('hy2', 'shadowrocket'):
-        return body + vless_uri(vless) + '\n'
-    if kind == 'qingzhou':
-        config = json.loads(body)
-        config['nodes'].append(vless_uri(vless))
-        return json.dumps(config, ensure_ascii=False, separators=(',', ':')) + '\n'
-    if kind == 'mihomo':
-        config = yaml.safe_load(body)
-        config['proxies'].append({'name': vless['name'], 'type': 'vless', 'server': vless['server'],
-            'port': vless['port'], 'uuid': vless['uuid'], 'network': 'tcp', 'tls': True,
-            'flow': 'xtls-rprx-vision', 'servername': vless['server_name'], 'client-fingerprint': 'chrome',
-            'reality-opts': {'public-key': vless['public_key'], 'short-id': vless['short_id']}, 'udp': True})
-        config['proxy-groups'][0]['proxies'].insert(1, vless['name'])
-        return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
-    if kind == 'sing-box':
-        config = json.loads(body)
-        config['outbounds'][0]['tag'] = 'hy2'
-        config['outbounds'].insert(0, {'type': 'selector', 'tag': 'proxy', 'outbounds': ['hy2', 'vless-tcp'], 'default': 'hy2'})
-        config['outbounds'].append({'type': 'vless', 'tag': 'vless-tcp', 'server': vless['server'],
-            'server_port': vless['port'], 'uuid': vless['uuid'], 'flow': 'xtls-rprx-vision',
-            'tls': {'enabled': True, 'server_name': vless['server_name'],
-                'utls': {'enabled': True, 'fingerprint': 'chrome'},
-                'reality': {'enabled': True, 'public_key': vless['public_key'], 'short_id': vless['short_id']}}})
-        return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
-    # Shadowrocket 完整配置复用原规则，仅扩展节点与选择组。
-    name = re.sub(r'[\r\n,=]+', '_', vless['name']).strip()
-    line = (f"{name} = vless, {vless['server']}, {vless['port']}, username={vless['uuid']}, "
-            f"tls=true, peer={vless['server_name']}, reality-pbk={vless['public_key']}, "
-            f"reality-sid={vless['short_id']}, flow=xtls-rprx-vision, udp=1")
-    body = body.replace('[Proxy]\n', '[Proxy]\n' + line + '\n', 1)
-    return re.sub(r'^(PROXY = select, .+)$', lambda match: match[1] + ', ' + name, body, count=1, flags=re.MULTILINE)
-
-
-def _render_subscription(kind, username, server, port, password, tls_sni=None, display_name=None, tuning=None):
+    if kind not in FORMATS:
+        raise ValueError("unsupported subscription format")
     sni = tls_sni or server
     label = display_name or username
     auth = f"{username}:{password}"
-    if kind == "qingzhou":
-        return _qingzhou_config(username, server, port, password, sni, label, tuning)
-    if kind == "hy2":
-        return _hy2_uri(username, server, port, password, sni, label, tuning) + "\n"
-    if kind == "shadowrocket":
-        return _hy2_uri(username, server, port, password, sni, label, tuning) + "\n"
+    if not FORMATS[kind].tuning:
+        tuning = None
     if kind == "shadowrocket-full":
-        return _shadowrocket_config(server, port, auth, sni, label)
+        return _shadowrocket_config(server, port, auth, sni, label, vless)
     if kind == "mihomo":
-        return _mihomo_config(server, port, auth, sni, label, tuning)
+        config = _mihomo_config(server, port, auth, sni, label, tuning)
+        if vless:
+            config["proxies"].append(_mihomo_tcp(vless))
+            config["proxy-groups"][0]["proxies"].insert(1, vless["name"])
+        return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
     if kind == "sing-box":
-        return _sing_box_config(server, port, auth, sni, label, tuning)
-    raise ValueError("unsupported subscription format")
+        config = _sing_box_config(server, port, auth, sni, tuning)
+        if vless:
+            outbounds = config["outbounds"]
+            outbounds[0]["tag"] = "hy2"
+            outbounds.insert(0, {"type": "selector", "tag": "proxy", "outbounds": ["hy2", "vless-tcp"], "default": "hy2"})
+            outbounds.append(_sing_box_tcp(vless))
+        return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    nodes = [_hy2_uri(username, server, port, password, sni, label, tuning)]
+    if vless:
+        nodes.append(vless_uri(vless))
+    if kind == "qingzhou":
+        return json.dumps(_qingzhou_config(nodes), ensure_ascii=False, separators=(",", ":")) + "\n"
+    return "\n".join(nodes) + "\n"

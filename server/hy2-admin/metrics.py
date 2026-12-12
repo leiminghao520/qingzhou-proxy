@@ -36,9 +36,19 @@ def record_sample(conn, traffic, online, generation, captured_at=None):
     conn.commit()
 
 
+def latest_sample(conn, now=None):
+    now = now or utcnow()
+    latest = conn.execute('SELECT * FROM metric_samples ORDER BY captured_at DESC LIMIT 1').fetchone()
+    fresh = bool(latest and latest['ok'] and (now-datetime.fromisoformat(latest['captured_at'])).total_seconds() <= 150)
+    return latest, fresh
+
+
 def overview(conn, period='24h', user_id=None, device_id=None, now=None):
     now = now or utcnow()
-    days = {'24h': 1, '7d': 7, '30d': 30}.get(period, 1)
+    periods = {'24h': 1, '7d': 7, '30d': 30}
+    if period not in periods:
+        period = '24h'
+    days = periods[period]
     since = (now-timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
     today = (now+timedelta(hours=8)).replace(hour=0, minute=0, second=0)-timedelta(hours=8)
     where, params = '', []
@@ -46,9 +56,8 @@ def overview(conn, period='24h', user_id=None, device_id=None, now=None):
         where += ' AND d.user_id=?'; params.append(user_id)
     if device_id is not None:
         where += ' AND d.id=?'; params.append(device_id)
-    latest = conn.execute('SELECT * FROM metric_samples ORDER BY captured_at DESC LIMIT 1').fetchone()
+    latest, fresh = latest_sample(conn, now)
     latest_ok = conn.execute('SELECT captured_at FROM metric_samples WHERE ok=1 ORDER BY captured_at DESC LIMIT 1').fetchone()
-    fresh = bool(latest and latest['ok'] and (now-datetime.fromisoformat(latest['captured_at'])).total_seconds() <= 150)
     total = conn.execute('SELECT SUM(s.delta_tx) tx,SUM(s.delta_rx) rx FROM device_samples s '
                          'JOIN devices d ON d.id=s.device_id JOIN metric_samples m ON m.id=s.sample_id '
                          'WHERE m.captured_at>=?'+where, [today.strftime('%Y-%m-%d %H:%M:%S')]+params).fetchone()
@@ -76,6 +85,18 @@ def overview(conn, period='24h', user_id=None, device_id=None, now=None):
             'complete':bool(fresh and points and all(p['complete'] for p in points)), 'points':points}
 
 
+def device_usages(conn, device_ids):
+    # 只读取留存的分钟采样。无样本与有效的零增量必须分开。
+    usage = {device_id: {'tx': None, 'rx': None} for device_id in device_ids}
+    if usage:
+        placeholders = ','.join('?' for _ in usage)
+        rows = conn.execute(
+            'SELECT device_id, SUM(delta_tx) tx, SUM(delta_rx) rx FROM device_samples '
+            f'WHERE device_id IN ({placeholders}) GROUP BY device_id', tuple(usage))
+        for row in rows:
+            usage[row['device_id']] = {'tx': row['tx'], 'rx': row['rx']}
+    return usage
+
+
 def device_usage(conn, device_id):
-    return dict(conn.execute('SELECT SUM(delta_tx) tx,SUM(delta_rx) rx FROM device_samples WHERE device_id=?',
-                             (device_id,)).fetchone())
+    return device_usages(conn, [device_id])[device_id]

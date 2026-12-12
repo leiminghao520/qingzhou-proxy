@@ -324,6 +324,7 @@ def test_complete_client_configs_and_safe_shadowrocket_label():
 def test_subscription_output_snapshots():
     from subscriptions import render_subscription
     expected = {
+        'qingzhou': 'b72055f9e514e3644b58ad25bc82ab876a99679b97b61525127e50fb80a802a8',
         'hy2': 'c547f3ea07cf643ffc897681f70c63a84b8d1ae0b9f14ed2554ecb8f3d9e8177',
         'shadowrocket': 'c547f3ea07cf643ffc897681f70c63a84b8d1ae0b9f14ed2554ecb8f3d9e8177',
         'shadowrocket-full': '318b40d79ca0aab63bcab273619a3baa0956ce5a827b38a3cda5de61924fc1d2',
@@ -353,7 +354,13 @@ def test_hy2_tuning():
     assert 'server_port' not in sb['outbounds'][0] and sb['outbounds'][0]['server_ports'] == ['40000:49999']
 
 
-def test_shadowrocket_import(env):
+def test_shadowrocket_import(env, monkeypatch):
+    from base64 import urlsafe_b64decode
+    from urllib.parse import parse_qs
+    import qrcode
+    payloads = []
+    make = qrcode.make
+    monkeypatch.setattr(qrcode, 'make', lambda data: payloads.append(data) or make(data))
     from app import shadowrocket_import_link, shadowrocket_sub_uri
     u = user(env)
     d = device(env, u['id'], name='SRPhone', client='shadowrocket')
@@ -361,9 +368,53 @@ def test_shadowrocket_import(env):
     page = env[1].get(f"/users/{u['id']}/devices/{d['id']}?client=shadowrocket").data.decode()
     assert 'shadowrocket://add/sub://' in page and 'remark=' in page and '「洛杉矶节点」' in page
     assert env[1].get(f"/qr/{d['id']}/shadowrocket").content_type == 'image/png'
-    sub_uri = shadowrocket_sub_uri('https://example.com/s/tok+a/shadowrocket.conf', 'LA')
-    assert sub_uri.startswith('sub://') and '-' in sub_uri or '_' in sub_uri or 'remark=LA' in sub_uri
-    assert shadowrocket_import_link('https://example.com/s/tok+a/shadowrocket.conf', 'LA') == 'shadowrocket://add/' + sub_uri
+    original = 'http://localhost/s/' + env[0].fernet.decrypt(d['encrypted_token']).decode() + '/shadowrocket.conf'
+    sub_uri, = payloads
+    assert sub_uri.startswith('sub://') and sub_uri == shadowrocket_sub_uri(original, '洛杉矶节点')
+    encoded, query_string = sub_uri[6:].split('?')
+    assert urlsafe_b64decode(encoded).decode() == original
+    assert parse_qs(query_string) == {'remark': ['洛杉矶节点']}
+    assert shadowrocket_import_link(original, '洛杉矶节点') == 'shadowrocket://add/' + sub_uri
+    assert 'shadowrocket://add/' + sub_uri in page
+    env[0].config['SHADOWROCKET_TITLE'] = ''
+    env[1].get(f"/qr/{d['id']}/shadowrocket")
+    assert payloads[-1] == original
+
+
+@pytest.mark.parametrize('ports', ['0', '65536', '20-10', '80,', '1,,2', '1-2-3'])
+def test_invalid_tuning_range(ports):
+    from subscriptions import hy2_tuning
+    with pytest.raises(ValueError):
+        hy2_tuning(ports)
+
+
+def test_tuning_format_matrix(env):
+    from subscriptions import FORMATS, hy2_tuning, render_subscription
+    d = device(env, user(env)['id'])
+    path = f"/users/{d['user_id']}/devices/{d['id']}"
+    for ports in ('', '444,1000-2000'):
+        tuning = env[0].config['HY2_TUNING'] = hy2_tuning(ports, '25', '70')
+        for kind in FORMATS:
+            args = kind, 'alice', 'proxy.example', 443, 'secret'
+            body = render_subscription(*args, tuning=tuning)
+            page = env[1].get(path+'?client='+kind).text
+            if kind == 'shadowrocket-full':
+                assert body == render_subscription(*args)
+                assert '此格式使用单端口' in page and '带宽提示' not in page
+                continue
+            assert '↑25 / ↓70 Mbps' in page and ('端口跳跃范围' in page) == bool(ports)
+            if kind == 'sing-box':
+                node = json.loads(body)['outbounds'][0]
+                assert (node['up_mbps'], node['down_mbps']) == (25, 70)
+                assert node.get('server_ports') == (['444:444', '1000:2000'] if ports else None)
+            elif kind == 'mihomo':
+                node = yaml.safe_load(body)['proxies'][0]
+                assert (node['up'], node['down'], node.get('ports')) == ('25 Mbps', '70 Mbps', ports or None)
+            else:
+                uri = json.loads(body)['nodes'][0] if kind == 'qingzhou' else body
+                assert 'upmbps=25&downmbps=70' in uri and ('mport=444,1000-2000' in uri) == bool(ports)
+    env[0].config['HY2_TUNING'] = hy2_tuning('', '25')
+    assert '↑25 / ↓— Mbps' in env[1].get('/operations').text
 
 
 def test_devices_page_scoped_overview_fuzzy_audit(env, monkeypatch):
@@ -443,6 +494,10 @@ def test_subscription_reports_only_own_observed_usage(env, fmt):
         record_sample(conn, {first['auth_id']: {'tx': 8, 'rx': 15}}, {}, 'b', start+timedelta(minutes=3))
     result = subscription(env, first, fmt)
     assert result.status_code == 200
+    mime = {'json': 'application/json', 'yaml': 'application/yaml'}.get(fmt.split('.')[-1], 'text/plain')
+    assert result.content_type == mime + '; charset=utf-8'
+    assert result.headers['Content-Disposition'] == f'attachment; filename="{fmt}"'
+    assert result.headers['Qingzhou-Client-API'] == '/api/client/v1'
     assert result.headers['Subscription-Userinfo'] == 'upload=43; download=75'
     assert result.headers['Cache-Control'] == 'no-store'
     assert subscription(env, second, fmt).headers['Subscription-Userinfo'] == 'upload=900; download=800'
@@ -460,3 +515,111 @@ def test_subscription_unknown_usage_and_observed_zero_are_distinct(env):
         assert 'Subscription-Userinfo' not in subscription(env, d).headers
         record_sample(conn, {d['auth_id']: {'tx': 10, 'rx': 20}}, {}, 'a', start+timedelta(minutes=1))
     assert subscription(env, d).headers['Subscription-Userinfo'] == 'upload=0; download=0'
+
+
+def test_chart_links_preserve_format_period_and_scope(env):
+    from html import unescape
+    import re
+    from urllib.parse import parse_qs, urlsplit
+    owner = user(env)
+    other = user(env, 'bob')
+    d = device(env, owner['id'])
+    path = f"/users/{owner['id']}/devices/{d['id']}"
+    page = env[1].get(path+'?client=shadowrocket&period=7d')
+    assert 'name="period" value="7d"' in page.text
+    links = re.findall(r'data-period="([^"]+)" href="([^"]+)"', page.text)
+    assert [period for period, _ in links] == ['24h', '7d', '30d']
+    for period, link in links:
+        assert parse_qs(urlsplit(unescape(link)).query) == {'period': [period], 'client': ['shadowrocket']}
+    for url in ('/', f"/users/{owner['id']}", path):
+        response = env[1].get(url)
+        assert 'id="chart-status" role="status"' in response.text
+        assert 'type="module"' in response.text and "script-src 'self'" in response.headers['Content-Security-Policy']
+        assert response.headers['Cache-Control'] == 'no-store'
+    for module in ('theme', 'app', 'navigation', 'forms', 'chart', 'polling'):
+        assert env[1].get(f'/static/{module}.js').status_code == 200
+    assert env[1].get(f"/api/overview?user_id={other['id']}&device_id={d['id']}").status_code == 404
+
+
+def test_operations_cache_formats_units_missing_values_and_timezone(env, tmp_path):
+    env[0].config['CLIENT_BACKUP_DIR'] = tmp_path
+    manifest = tmp_path / 'latest.json'
+    manifest.write_text(json.dumps({'name': 'backup-20261201T000000Z.tar.age', 'created_at': '2026-12-01T08:00:00+08:00'}))
+    packages = [
+        {'id': 'unknown', 'scope': 'instance_package', 'total_gb': 10, 'remaining_gb': None},
+        {'id': 'empty', 'scope': 'shared_package', 'total_gb': 10, 'remaining_gb': 0},
+        {'id': 'zero', 'unit': 'GiB', 'total_gb': 0, 'remaining_gb': 0},
+        {'id': 'partial', 'scope': 'shared_package', 'remaining_gb': 1},
+    ]
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        conn.execute('INSERT INTO client_cache VALUES(?,?,?)', ('status', '{"resources":{"load":0}}', 0))
+        conn.execute('INSERT INTO client_cache VALUES(?,?,?)', ('billing', json.dumps({'configured': True, 'packages': packages}), 0))
+    page = env[1].get('/operations').text
+    assert '2026-12-01 08:00' in page and '2026-12-01 16:00' not in page
+    assert '剩余 — / 总计 10.0 GiB</span>' in page and '剩余 1.0 GB / 总计 —' in page
+    assert '剩余 0.0 GB / 总计 10.0 GB（已用 100.0%）' in page
+    assert '剩余 0.0 GiB / 总计 0.0 GiB</span>' in page and page.count('<progress') == 1
+    assert '实例账单' not in page and '状态：正常' not in page
+    manifest.write_text('{"name":"../invalid"}')
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        conn.execute("UPDATE client_cache SET value='[' WHERE key='status'")
+    page = env[1].get('/operations').text
+    assert '暂无客户端状态缓存' in page and '尚无本地加密备份记录' in page and '10.0 GB' in page
+
+
+def test_usage_pages_batch_only_visible_devices(env, monkeypatch):
+    from admin_queries import device_page, user_data, user_page
+    path = env[0].config['DATABASE']
+    init_db(path)
+    init_db(path)
+    now = datetime(2026, 12, 10, 16, 1)
+    monkeypatch.setattr('metrics.utcnow', lambda: now)
+    with closing(connect(path)) as conn, conn:
+        assert device_page(conn, '', '', '', 1)['devices'] == []
+        assert user_page(conn, '', '', 1)['users'] == []
+        for uid in range(1, 23):
+            conn.execute("INSERT INTO proxy_users(id,username,display_name,role,encrypted_password,encrypted_token) "
+                         "VALUES(?,?,?,'user',X'00',X'00')", (uid, f'user{uid:02}', str(uid)))
+        for did in range(1, 25):
+            conn.execute("INSERT INTO devices(id,user_id,name,auth_id,encrypted_password,encrypted_token,token_hash) "
+                         "VALUES(?,?,?,?,X'00',X'00',?)", (did, min(did, 21), str(did), f'd{did}', str(did)))
+        conn.execute("INSERT INTO metric_samples VALUES(1,'2026-12-10 16:01:00','g',1,1)")
+        conn.execute('INSERT INTO device_samples SELECT 1,id,id,id,id,id,2*id FROM devices WHERE id<=22')
+        conn.execute('INSERT INTO device_samples VALUES(1,23,0,0,0,0,0)')
+        conn.execute("INSERT INTO daily_usage VALUES(24,'2020-01-01',999,999,1)")
+        statements = []
+        conn.set_trace_callback(statements.append)
+        page = user_page(conn, '', '', 2)
+        assert [u['id'] for u in page['users']] == [21, 22]
+        active, empty = page['users']
+        assert (active['device_count'], active['total_tx'], active['total_rx']) == (4, 43, 86)
+        assert empty['device_count'] == 0 and empty['total_tx'] is None
+        assert sum('SUM(s.delta_tx)' in sql for sql in statements) == 1
+        statements.clear()
+        page = device_page(conn, '', '', '', 2)
+        assert page['sample_fresh'] and page['total_devices'] == 24
+        assert [(d['id'], d['total_tx'], d['online_now']) for d in page['devices']] == [(i, i, i) for i in (4, 3, 2, 1)]
+        assert sum('SUM(' in sql for sql in statements) == 1
+        statements.clear()
+        data = user_data(conn, active)
+        assert data['usage'] == {21: {'tx': 21, 'rx': 42}, 22: {'tx': 22, 'rx': 44},
+                                 23: {'tx': 0, 'rx': 0}, 24: {'tx': None, 'rx': None}}
+        assert sum('SUM(' in sql for sql in statements) == 1
+        monkeypatch.setattr('metrics.utcnow', lambda: now + timedelta(seconds=151))
+        assert not device_page(conn, '', '', '', 1)['sample_fresh']
+
+
+def test_overview_beijing_midnight_separates_today_from_trend(env, monkeypatch):
+    d = device(env, user(env)['id'])
+    midnight = datetime(2026, 12, 10, 16)
+    monkeypatch.setattr('metrics.utcnow', lambda: midnight)
+    with closing(connect(env[0].config['DATABASE'])) as conn:
+        for minutes, tx in [(-2, 10), (-1, 40), (0, 45)]:
+            record_sample(conn, {d['auth_id']: {'tx': tx, 'rx': tx * 2}}, {}, 'g', midnight + timedelta(minutes=minutes))
+    for period in ('24h', '7d', '30d'):
+        result = env[1].get(f"/api/overview?period={period}&device_id={d['id']}").json['metrics']
+        assert (result['tx'], result['rx']) == (5, 10)
+        assert [(p['label'][:10], p['tx'], p['rx']) for p in result['points'][-2:]] == [
+            ('2026-12-10', 30, 60), ('2026-12-11', 5, 10)]
+        assert result['points'][-3]['tx'] is None
+    assert 'data-period="24h" data-scope-query=' in env[1].get('/?period=bad').text

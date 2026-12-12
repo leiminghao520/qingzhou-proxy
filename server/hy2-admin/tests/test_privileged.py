@@ -60,3 +60,13 @@ def test_sync_permission_checks_exact_command_without_running_it(monkeypatch, re
     monkeypatch.setattr(subprocess, 'run', run)
     assert OperationsHelper('/helper').can_sync_vless() is allowed
     assert run.call_args.args[0] == ['sudo', '-n', '-l', '--', '/helper', 'sync-vless']
+
+
+def test_sudoers_matches_helper_allowlist():
+    from pathlib import Path
+    policy = (Path(__file__).parents[1] / 'deploy/hy2-admin-sudoers').read_text().strip()
+    prefix = 'hy2admin ALL=(root) NOPASSWD: '
+    assert policy.startswith(prefix)
+    assert set(policy[len(prefix):].split(', ')) == {
+        '/usr/local/sbin/hy2-admin-helper ' + action for action in OperationsHelper.ALLOWED
+    }

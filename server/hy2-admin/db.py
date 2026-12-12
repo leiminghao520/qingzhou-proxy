@@ -48,8 +48,18 @@ CREATE TABLE IF NOT EXISTS device_samples (
  online INTEGER NOT NULL, delta_tx INTEGER, delta_rx INTEGER,
  PRIMARY KEY(sample_id, device_id)
 );
+CREATE INDEX IF NOT EXISTS device_samples_device_sample ON device_samples(device_id,sample_id,delta_tx,delta_rx);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(key,value) VALUES('schema_version','2');
+-- 与采样在同一事务标记北京时间日期，补写旧样本也能触发，留存清理不触发。
+CREATE TRIGGER IF NOT EXISTS mark_usage_insert AFTER INSERT ON device_samples BEGIN
+ INSERT OR IGNORE INTO settings(key,value)
+ SELECT 'usage_day:' || date(captured_at,'+8 hours'), '1' FROM metric_samples WHERE id=NEW.sample_id;
+END;
+CREATE TRIGGER IF NOT EXISTS mark_usage_delta AFTER UPDATE OF delta_tx,delta_rx ON device_samples BEGIN
+ INSERT OR IGNORE INTO settings(key,value)
+ SELECT 'usage_day:' || date(captured_at,'+8 hours'), '1' FROM metric_samples WHERE id=NEW.sample_id;
+END;
 """
 
 def connect(path):
