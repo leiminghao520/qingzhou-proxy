@@ -358,7 +358,7 @@ import QingzhouKit
         timing.begin("corePreparation");startupStage="准备网络与核心"
         defer {timing.finish(succeeded:false);for sample in timing.samples {log(sample.summary);if !sample.succeeded,let phase=NetworkEventPhase(rawValue:sample.stage) {recordEvent(.connection,.failed,.startFailed,profileID:profileID,phase:phase)}}}
         if next.captureMode == .systemProxy {try NetworkSafety.check()}
-        if !wakeRebuilding {NSApplication.shared.activate(ignoringOtherApps:true)}
+        // 连接与后台重连不主动抢占前台焦点，避免自动更新订阅或菜单栏操作时弹出主窗口。
         let control=try CoreControlContext.make();try PolicyValidator.validate(next)
         core.secrets=secrets(next,control);networkChanged=false;coreFailed=false;helperFailureReason=nil
         await capture.helper.setTimingObserver { [weak self] samples in
