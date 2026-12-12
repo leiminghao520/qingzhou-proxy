@@ -20,7 +20,7 @@ import QingzhouKit
         draft.network.disconnectProtection=true
         check(draft.dirty,"选项进入草稿，不直接接管网络")
         draft.discard();check(!draft.network.disconnectProtection,"撤销草稿恢复关闭")
-        var supports=false,armed=false,conflict=false
+        var supports=false,armed=false,conflict=false,verified=false
         var operations:[String]=[]
         model.capture=CaptureController(core:model.core,proxy:model.proxy,helperRequest:{request in
             operations.append(request.operation)
@@ -28,6 +28,8 @@ import QingzhouKit
             if request.operation=="releaseDisconnectProtection" {armed=false}
             var reply=TunReply(ok:true,message:"隔离状态")
             reply.supportsDisconnectProtection=supports;reply.disconnectProtectionArmed=armed;reply.safeToQuit=true;reply.supportsExternalRecovery=true
+            reply.claudeSafetyProtectionVerified = armed && verified
+            reply.claudePFPolicyVersion = ClaudePFPolicy.version
             return reply
         })
         let oldApply=await model.applyCaptureSettings(mode:.systemProxy,dns:.system,family:.dualStack,httpCompatibility:false,disconnectProtection:true)
@@ -41,12 +43,14 @@ import QingzhouKit
         check(applied && model.state.protectsDisconnect,"兼容检查通过才能保存选项")
         check(model.state.captureMode == .compatible && model.state.mode == .global,"自动应用完整接管与全部代理")
         check(model.state.strictDNS==true && model.state.dnsPreference == .httpsProxy,"解析不能回退系统")
-        check(model.fallbackPlan(for:.tunnel,state:model.state)==nil,"保护开启时禁止降级到系统代理")
-        check(model.fallbackPlan(for:.dns,state:model.state)==nil,"保护开启时禁止 DNS 降级")
+        check(ConnectionCoordinator(model: model).fallbackPlan(for:.tunnel,state:model.state)==nil,"保护开启时禁止降级到系统代理")
+        check(ConnectionCoordinator(model: model).fallbackPlan(for:.dns,state:model.state)==nil,"保护开启时禁止 DNS 降级")
         await model.selectPolicy(.automatic)
         check(model.state.activePolicy == .node(node.id),"不能在保护配置中切换自动选择")
         armed=true;_=try await model.capture.helperStatus();model.connection = .error
         check(model.connectionTitle.contains("断线保护"),"异常断开显示保留保护，不能误报普通网络已恢复")
+        do {try await model.verifyConnectionReleased();check(false,"未核验屏障时不得确认释放")}catch{check(armed,"核验失败保留保护")}
+        verified = true
         try await model.verifyConnectionReleased()
         check(armed,"重连的路由恢复核验不解除保护")
         do {try await model.capture.verifyReleasedForQuit();check(false,"保护仍生效时不能误判可退出")}catch{check(armed,"退出核验拒绝但不解除保护")}

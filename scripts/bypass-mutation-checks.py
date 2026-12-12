@@ -6,6 +6,7 @@ stage=pathlib.Path(tempfile.mkdtemp(prefix='bypass-mutations-',dir=root/'.build'
 for name in ('Sources','Resources'):shutil.copytree(root/name,stage/name)
 (stage/'scripts').mkdir()
 shutil.copy2(root/'scripts/swift-local.sh',stage/'scripts/swift-local.sh')
+shutil.copy2(root/'scripts/swift-sdk.sh',stage/'scripts/swift-sdk.sh')
 shutil.copy2(root/'Package.swift',stage/'Package.swift')
 (stage/'Vendor').symlink_to(root/'Vendor',target_is_directory=True)
 mutations=[

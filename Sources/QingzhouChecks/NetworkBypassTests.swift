@@ -166,7 +166,13 @@ func runNetworkBypassChecks() {
     }
     expectFalse(operations.contains("prepare") || operations.contains("pinBypasses"),"版本不匹配不能发送会修改网络的启动命令")
     var state=AppState();try state.setBypasses([NetworkBypass(kind:.cidr,value:"127.0.0.1")])
-    let observed=try BypassDiagnostics.inspect("127.0.0.1",state:state,active:false)
+    // 只验证协议与诊断展示，路由查询使用固定回环记录，不依赖宿主路由套接字。
+    let observed = try BypassDiagnostics.inspect("127.0.0.1", state: state, active: false, routeQuery: { address, ipv6 in
+        expectEqual(address, "127.0.0.1")
+        expectFalse(ipv6)
+        return "interface: lo0\n"
+    })
+    expectTrue(observed.rows.contains { $0.contains("127.0.0.1 → lo0") })
     expectTrue(observed.rows.contains{$0.contains("系统代理选择")})
     expectTrue(observed.rows.contains{$0.contains("未取得本次汐航隧道身份")})
     for input in ["","https://example.com","example.com/path","example.com:443"] {expectThrows(try BypassDiagnostics.inspect(input,state:state,active:false))}

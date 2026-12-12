@@ -229,6 +229,7 @@ private final class OfficeControlProtocol:URLProtocol {
         try await capture("office-developer-tools")
         host.rootView=AnyView(ProfilesView(model:model).padding(20));try await capture("office-profiles")
         try JSONSerialization.data(withJSONObject:images,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("image-report.json"))
+        window.isReleasedWhenClosed=false
         window.close()
         model.connection = .disconnected
         await model.timeline.drain();await model.history.drain()

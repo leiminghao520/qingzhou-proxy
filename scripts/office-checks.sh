@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 stage="$PWD/.build/office-checks"
 mkdir -p "$stage"
 build_path="${OFFICE_BUILD_PATH:-$PWD/.build}"
@@ -22,8 +23,8 @@ sources=()
 for source in Sources/Qingzhou/*.swift; do
     if [[ "$source" != "Sources/Qingzhou/QingzhouApp.swift" ]]; then sources+=("$source"); fi
 done
-objects=("$build_path"/debug/QingzhouKit.build/*.o "$build_path"/debug/CQingzhouRoute.build/*.o "$build_path"/debug/Yams.build/*.o "$build_path"/debug/CYaml.build/src/*.o)
-swiftc -parse-as-library -swift-version 5 "${link_flags[@]}" -I "$build_path/debug/Modules" -I Vendor/Yams/Sources/CYaml/include -Xcc -fmodule-map-file="$build_path/debug/CQingzhouRoute.build/module.modulemap" -module-cache-path .build/module-cache "${sources[@]}" "$stage/QingzhouApp.swift" scripts/office-ui-checks.swift "${objects[@]}" -o "$stage/checks"
+objects=("$build_path"/debug/Pow.build/*.o "$build_path"/debug/QingzhouKit.build/*.o "$build_path"/debug/CQingzhouRoute.build/*.o "$build_path"/debug/Yams.build/*.o "$build_path"/debug/CYaml.build/src/*.o)
+swiftc -parse-as-library -swift-version 5 "${link_flags[@]}" -I "$build_path/debug/Modules" -I Vendor/Yams/Sources/CYaml/include -Xcc -fmodule-map-file="$build_path/debug/CQingzhouRoute.build/module.modulemap" -module-cache-path "$CLANG_MODULE_CACHE_PATH" "${sources[@]}" "$stage/QingzhouApp.swift" scripts/office-ui-checks.swift "${objects[@]}" -o "$stage/checks"
 fixture="$(mktemp -d "$stage/state.XXXXXX")"
 LLVM_PROFILE_FILE="$stage/ui.profraw" "$stage/checks" --test-directory "$fixture" --output "$stage/evidence"
 if [[ "${OFFICE_COVERAGE:-0}" == 1 ]]; then

@@ -16,7 +16,7 @@ mutations=[
     ('丢失原生链路缓存证据','native','link->sdl_alen==6 && offset+6<=gateway->sa_len','0'),
     ('单次失败即重建','coordinator','if failures>=2 {','if failures>=1 {'),
     ('重新加入三次上限','coordinator','let nextAttempt=attempt+1','if attempt>=3 {publish(WakeRecoveryStatus(.manual,attempt:attempt,reason:.retryExhausted));return};let nextAttempt=attempt+1'),
-    ('取消稳定等待','coordinator','try await self.sleep(stableDelay)','try await self.sleep(0)'),
+    ('取消稳定等待','coordinator','try await self.wait(stableDelay)','try await self.wait(0)'),
     ('错误重建退避','coordinator','[1.0,3,10,30,60][min(attempt,4)]','[0.0,0,0,0,0][min(attempt,4)]'),
     ('未知节点误报恢复','coordinator','pollDelay=Double(unknown)*3','if unknown>=2 {publish(WakeRecoveryStatus(.recovered,attempt:attempt,reason:reason));return};pollDelay=Double(unknown)*3'),
     ('忽略连接代次','coordinator',' && isCurrent()',''),
@@ -51,7 +51,7 @@ for index,item in enumerate([('baseline',None,None,None)]+mutations):
         if native_compile.returncode:raise RuntimeError('原生变异编译失败，不计检出：'+name)
         linked_objects=[item for item in objects if not item.endswith('/QingzhouRoute.c.o')]+[str(c_object)]
     executable=stage/f'variant-{index}'
-    command=['swiftc','-parse-as-library','-swift-version','5','-I',str(root/'.build/debug/Modules'),'-I',str(root/'Vendor/Yams/Sources/CYaml/include'),'-Xcc','-fmodule-map-file='+str(root/'.build/debug/CQingzhouRoute.build/module.modulemap'),'-module-cache-path',str(root/'.build/module-cache'),*paths,str(checks),*linked_objects,'-o',str(executable)]
+    command=['bash', str(root / 'scripts/swift-sdk.sh'),'-parse-as-library','-swift-version','5','-I',str(root/'.build/debug/Modules'),'-I',str(root/'Vendor/Yams/Sources/CYaml/include'),'-Xcc','-fmodule-map-file='+str(root/'.build/debug/CQingzhouRoute.build/module.modulemap'),'-module-cache-path',str(root/'.build/module-cache'),*paths,str(checks),*linked_objects,'-o',str(executable)]
     compiled=subprocess.run(command,cwd=root,capture_output=True,text=True)
     (stage/f'compile-{index}.log').write_text(compiled.stdout+compiled.stderr)
     if compiled.returncode:raise RuntimeError('变异编译失败，不计检出：'+name)

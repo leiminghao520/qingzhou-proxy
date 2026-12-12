@@ -65,7 +65,8 @@ extension Checks {
         let linkA=ProtectedRoute(destination:"fe80::/64",gateway:"link#11",interface:"en0",scope:"en0")
         let linkB=ProtectedRoute(destination:"fe80::/64",gateway:"link#23",interface:"en6",scope:"en6")
         let linkHost=ProtectedRoute(destination:"fe80::123/128",gateway:"link#11",interface:"en0",scope:"en0")
-        let links=try BypassRoutePlan.capture(destinations:["fe80::/10"],existingPrefixes:[],hasIPv6:true,existingRoutes:[linkA,linkB,linkHost],lookup:{_,_ in throw ProxyError("链路本地不得查询单个默认出口")})
+        let linkSubnet=ProtectedRoute(destination:"fe80::/80",gateway:"link#11",interface:"en0",scope:"en0")
+        let links=try BypassRoutePlan.capture(destinations:["fe80::/10"],existingPrefixes:[],hasIPv6:true,existingRoutes:[linkA,linkB,linkHost,linkSubnet],lookup:{_,_ in throw ProxyError("链路本地不得查询单个默认出口")})
         check(links.routes.isEmpty && links.preservedRoutes.count==2 && links.preservedRoutes.contains(linkA) && links.preservedRoutes.contains(linkB),"链路本地保留多网卡作用域，不补全局 /10 或重复缓存")
         try links.validatePreservedRoutes([linkA,linkB])
         fails("链路本地原路径在激活前消失必须拒绝") {try links.validatePreservedRoutes([linkA])}

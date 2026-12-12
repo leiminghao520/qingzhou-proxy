@@ -12,7 +12,7 @@ cases=[
  ('暂停期间继续企业解析','ScopedDNSForwarder.swift','if suspended && plan.protects(name)','if false && plan.protects(name)'),
  ('取消一致采样等待','DynamicCaptureRules.swift','return now-since>=1','return now-since>=0'),
  ('忽略最长前缀分区','DynamicCaptureRules.swift','guard excluded.count>original.count,excluded.starts(with:original)','guard false,excluded.starts(with:original)'),
- ('保护域名落入公共解析','CapturePlan.swift','if domains.contains(where:{name==$0 || name.hasSuffix("."+$0)}) {return []}','if false {return []}')]
+ ('保护域名落入公共解析','CapturePlan.swift','if protects(name) {','if false {')]
 results=[]
 for name,file,old,new in cases:
     target=stage/'Sources/QingzhouKit'/file

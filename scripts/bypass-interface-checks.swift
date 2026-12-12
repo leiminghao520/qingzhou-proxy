@@ -54,12 +54,16 @@ import QingzhouKit
         oldHelper.supportsTrustedCorporateDNS=true
         try CaptureController.validateCorporateDNSCapability(state:capabilityState,status:oldHelper)
         try check(true,"新辅助服务接受公司 DNS 能力")
-        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:740),styleMask:[.titled,.resizable],backing:.buffered,defer:false)
+        let window=CheckWindow(contentRect:NSRect(x:0,y:0,width:1080,height:740),styleMask:[.titled,.resizable],backing:.buffered,defer:false)
         let host=NSHostingView(rootView:AnyView(NetworkBypassView(model:model).padding(24)))
         window.contentView=host;window.appearance=NSAppearance(named:.aqua);window.orderFront(nil)
         try await Task.sleep(nanoseconds:700_000_000)
         func capture(_ name:String) throws {
             host.layoutSubtreeIfNeeded()
+            if CommandLine.arguments.contains("--offscreen") {
+                try saveOffscreenView(host, to: output.appendingPathComponent(name + ".png"))
+                return
+            }
             let task=Process();task.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
             task.arguments=["-x","-o","-l",String(window.windowNumber),output.appendingPathComponent(name+".png").path]
             try task.run();task.waitUntilExit()

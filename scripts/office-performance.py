@@ -19,7 +19,7 @@ with tarfile.open(archive_path) as archive:
             destination = stage / 'baseline' / member.name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(archive.extractfile(member).read())
-objects = [item for pattern in ['QingzhouKit.build/*.o', 'CQingzhouRoute.build/*.o', 'Yams.build/*.o', 'CYaml.build/src/*.o']
+objects = [item for pattern in ['Pow.build/*.o', 'QingzhouKit.build/*.o', 'CQingzhouRoute.build/*.o', 'Yams.build/*.o', 'CYaml.build/src/*.o']
            for item in glob.glob(str(root / '.build/debug' / pattern))]
 results = {}
 for label, folder in [('baseline', stage / 'baseline/Sources/Qingzhou'), ('candidate', root / 'Sources/Qingzhou')]:
@@ -27,7 +27,7 @@ for label, folder in [('baseline', stage / 'baseline/Sources/Qingzhou'), ('candi
     app.write_text((folder / 'QingzhouApp.swift').read_text().replace('@main struct QingzhouApp', 'struct QingzhouApp', 1))
     sources = [str(p) for p in sorted(folder.glob('*.swift')) if p.name != 'QingzhouApp.swift']
     executable = stage / (label + '-benchmark')
-    command = ['swiftc', '-parse-as-library', '-swift-version', '5', '-Onone', '-I', str(root / '.build/debug/Modules'),
+    command = ['bash', str(root / 'scripts/swift-sdk.sh'), '-parse-as-library', '-swift-version', '5', '-Onone', '-I', str(root / '.build/debug/Modules'),
                '-I', str(root / 'Vendor/Yams/Sources/CYaml/include'), '-Xcc',
                '-fmodule-map-file=' + str(root / '.build/debug/CQingzhouRoute.build/module.modulemap'),
                '-module-cache-path', str(root / '.build/module-cache'), *sources, str(app),

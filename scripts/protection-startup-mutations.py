@@ -30,7 +30,7 @@ mutations = [
     ('最终核验使用过期基线', 'QingzhouKit/RouteIdentityIndex.swift', 'let final=RouteIdentityIndex(try read().ownershipRoutes)', 'let final=RouteIdentityIndex(baseline.ownershipRoutes)'),
     ('遗漏全局保护核验', 'QingzhouKit/RouteIdentityIndex.swift', 'if route.scope != nil {', 'if false {'),
     ('忽略取消', 'QingzhouKit/RouteIdentityIndex.swift', 'try check()', '()'),
-    ('路由写前不保存意图', 'QingzhouHelper/RouteWriter.swift', 'journal!.routes.append(route);try save()', 'journal!.routes.append(route)'),
+    ('路由写前不保存意图', 'QingzhouHelper/RouteWriter.swift', 'journal?.routes.append(route);try save()', 'journal?.routes.append(route)'),
     ('忽略内核拒绝', 'QingzhouHelper/RouteWriter.swift', 'guard !CaptureOwnership.routeWriteFailed(output)', 'guard true'),
     ('忽略写后核验', 'QingzhouHelper/RouteWriter.swift', 'guard try verifiedRoute(expected,info:current)', 'guard true'),
     ('把进度当作成功', 'QingzhouKit/HelperProgress.swift', 'while reply.isProgress==true {', 'while false {'),

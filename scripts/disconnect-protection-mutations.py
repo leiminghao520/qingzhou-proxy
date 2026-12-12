@@ -25,7 +25,7 @@ checks = (root / 'Sources/QingzhouChecks/DisconnectProtectionTests.swift').read_
 objects = []
 for pattern in ['QingzhouKit.build/*.o', 'CQingzhouRoute.build/*.o', 'Yams.build/*.o', 'CYaml.build/src/*.o']:
     objects.extend(str(p) for p in (root / '.build/debug').glob(pattern))
-command = ['swiftc', '-parse-as-library', '-swift-version', '5', '-profile-generate', '-profile-coverage-mapping', '-I', str(root / '.build/debug/Modules'), '-I', str(root / 'Vendor/Yams/Sources/CYaml/include'), '-Xcc', '-fmodule-map-file=' + str(root / '.build/debug/CQingzhouRoute.build/module.modulemap'), '-module-cache-path', str(root / '.build/module-cache')]
+command = ['bash', str(root / 'scripts/swift-sdk.sh'), '-parse-as-library', '-swift-version', '5', '-profile-generate', '-profile-coverage-mapping', '-I', str(root / '.build/debug/Modules'), '-I', str(root / 'Vendor/Yams/Sources/CYaml/include'), '-Xcc', '-fmodule-map-file=' + str(root / '.build/debug/CQingzhouRoute.build/module.modulemap'), '-module-cache-path', str(root / '.build/module-cache')]
 command += [str(stage / name) for name in files] + [str(stage / name) for name in ['Checks.swift', 'Assertions.swift', 'Entry.swift']] + objects + ['-o', str(stage / 'checks')]
 mutants = [
     ('允许系统代理', files[0], 'state.captureMode.usesTunnel,', 'true,'),
@@ -36,16 +36,16 @@ mutants = [
     ('接受任意节点地址', files[0], 'guard publicEndpoint(node.server) else', 'guard true else'),
     ('保留其他节点', files[0], 'next.nodes=state.nodes.filter{$0.id==id}', 'next.nodes=state.nodes'),
     ('保留用户直连规则', files[0], 'next.rules=[]', 'next.rules=state.rules'),
-    ('允许公网 DNS 直连', files[0], 'infrastructure+[endpoint]+corporate', 'infrastructure+[endpoint,"1.1.1.1/32"]+corporate'),
+    ('允许公网 DNS 直连', files[0], 'strictAllowedDestinations(endpoint: node.server) + corporate', 'strictAllowedDestinations(endpoint: node.server) + ["1.1.1.1/32"] + corporate'),
     ('移除 IPv6 阻断', files[0], '" inet6 from any to ! <qz_disconnect_allowed>\\n"', '"\\n"'),
     ('不接入隧道规则', files[0], 'let scope=tunnel.map{" on ! "+$0} ?? ""', 'let scope=""'),
-    ('不检查企业防火墙', files[1], 'do {try PinnedBypassPolicy.validateFirewallRoot(command(["-sr"]))}', 'do {try PinnedBypassPolicy.validateFirewallRoot("anchor \\"com.apple/*\\" all\\n")}'),
-    ('不检查外部规则改写', files[1], 'try command(["-a",lease.anchor,"-sr"])==expected', 'true'),
+    ('不检查企业防火墙', files[1], 'do {try PinnedBypassPolicy.validateFirewallRoot(root)}', 'do {try PinnedBypassPolicy.validateFirewallRoot("anchor \\"com.apple/*\\" all\\n")}'),
+    ('不检查外部规则改写', files[1], 'try ownedRules(lease.anchor)==expected', 'true'),
     ('允许保护期间换出口', files[1], 'guard lease.allowed==normalized else', 'guard true else'),
     ('暂停时不收紧规则', files[1], 'if lease?.tunnel != nil {try apply(tunnel:nil,first:false)}', 'if false {try apply(tunnel:nil,first:false)}'),
     ('不清理 IPv6 旧状态', files[1], '_=try command(["-k","::/0"])', '_=0'),
     ('不清理 IPv4 旧状态', files[1], '_=try command(["-k","0.0.0.0/0"])', '_=0'),
-    ('错误解除时删除恢复记录', files[1], 'if !current.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {try verify()}', 'if false {try verify()}'),
+    ('错误解除时删除恢复记录', files[1], 'if !current.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {', 'if false {'),
 ]
 
 def run(name, mutation=None):

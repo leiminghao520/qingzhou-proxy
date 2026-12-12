@@ -326,12 +326,11 @@ if args.count>=4 && args[1]=="api-checks" {
 }
 if args.count>=4 && args[1]=="fallback-checks"{Task{do{try await runFallbackChecks(args)}catch{CheckHarness.failure("回退 API 检查失败",file:#filePath,line:#line)};print("RESULT fallback_api_failures=\(CheckHarness.failures)");exit(CheckHarness.failures==0 ? 0:1)};dispatchMain()}
 if args.count==2 && args[1]=="capture-preflight"{do{try NetworkInspection.checkConflicts();print("TUN_PREFLIGHT_NO_CONFLICT");exit(0)}catch{print("TUN_PREFLIGHT_BLOCKED: "+Redactor.redact(error.localizedDescription));exit(77)}}
-var scenarios = 0
 func run(_ name:String,_ instance:CheckCase,_ body:() throws -> Void) {
     let before = CheckHarness.failures
     do {try instance.setUpWithError();try body()} catch {CheckHarness.failure("场景抛出错误：" + Redactor.redact(error.localizedDescription),file:#filePath,line:#line)}
     do {try instance.tearDownWithError()} catch {CheckHarness.failure("测试清理失败",file:#filePath,line:#line)}
-    scenarios += 1;print("\(CheckHarness.failures == before ? "PASS" : "FAIL") \(name)")
+    CheckHarness.recordScenario();print("\(CheckHarness.failures == before ? "PASS" : "FAIL") \(name)")
 }
 func runUnifiedCredentialChecks() {
     let t=UnifiedCredentialTests()
@@ -347,12 +346,12 @@ if args.count==2 && args[1]=="credential-checks" {
     let ux=KeychainUXTests()
     run("Credentials.existingAuthorization",ux){try ux.testAuthorizationRetryAndCache()}
     run("Credentials.existingErrors",ux){try ux.testDistinctErrorsAndAtomicCache()}
-    print("RESULT credential_scenarios=\(scenarios) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
+    print("RESULT credential_scenarios=\(CheckHarness.scenarios) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
     exit(CheckHarness.failures==0 ? 0:1)
 }
 runNetworkBypassChecks()
 if args.count==2 && args[1]=="bypass-checks" {
-    print("RESULT bypass_scenarios=\(scenarios) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
+    print("RESULT bypass_scenarios=\(CheckHarness.scenarios) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
     exit(CheckHarness.failures==0 ? 0:1)
 }
 runUnifiedCredentialChecks()
@@ -437,10 +436,10 @@ Task {
     do {try await runBypassProtocolChecks()} catch {CheckHarness.failure("绕过辅助协议检查异常："+error.localizedDescription,file:#filePath,line:#line)}
     await runCaptureActivationChecks()
     await runRecoveryContinuationChecks()
-    await runHelperRecoveryPolicyChecks()
+    runHelperRecoveryPolicyChecks()
     await runHelperReadinessChecks()
-    try await runDNSResolutionPolicyChecks()
-    await runPortReuseChecks()
+    do {try runDNSResolutionPolicyChecks()} catch {CheckHarness.failure("DNS 策略检查异常",file:#filePath,line:#line)}
+    runPortReuseChecks()
     await runConnectivityChecks()
     await runRepairHealthChecks()
     await runNetworkProbeChecks()
@@ -450,7 +449,7 @@ Task {
     await runPooledDownloadChecks()
     await runAsyncChecks()
     do{try await runTransactionChecks()}catch{CheckHarness.failure("事务场景异常",file:#filePath,line:#line)}
-    print("RESULT scenarios=\(scenarios + 50) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
+    print("RESULT scenarios=\(CheckHarness.scenarios + 50) assertions=\(CheckHarness.assertions) failures=\(CheckHarness.failures)")
     exit(CheckHarness.failures == 0 ? 0 : 1)
 }
 dispatchMain()

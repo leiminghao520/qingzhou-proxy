@@ -37,7 +37,7 @@ def run(script, name, timeout=180):
 
 
 mutations = [
-    ('恢复 DNS 仍保留旧计划', 'QingzhouHelper/NetworkMonitor.swift', 'capturePlan=fresh;protectedQueriesSuspended=false;dnsForwarder?.updatePlan(fresh)', 'protectedQueriesSuspended=false;dnsForwarder?.updatePlan(fresh)', 'dynamic-vpn-offline.sh'),
+    ('恢复 DNS 仍保留旧计划', 'QingzhouHelper/NetworkMonitor.swift', 'capturePlan=fresh;protectedQueriesSuspended=false;dnsForwarder?.updatePlan(fresh)', 'protectedQueriesSuspended=false;dnsForwarder?.updatePlan(fresh)', 'network-monitor-checks.sh'),
     ('提交结果丢失', 'CQingzhouRoute/RouteTransport.c', '*submitted=1;if((size_t)n!=length)', '*submitted=0;if((size_t)n!=length)', 'route-transport-offline.sh'),
     ('短写继续确认', 'CQingzhouRoute/RouteTransport.c', 'if((size_t)n!=length)', 'if(0 && (size_t)n!=length)', 'route-transport-offline.sh'),
     ('取消后仍发送', 'CQingzhouRoute/RouteTransport.c', 'if(cancelled && cancelled(context))', 'if(0 && cancelled && cancelled(context))', 'route-transport-offline.sh'),

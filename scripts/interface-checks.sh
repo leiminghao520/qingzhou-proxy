@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 scripts/swift-local.sh build --product Qingzhou
 stage="$PWD/.build/interface-checks"
 mkdir -p "$stage/InterfaceChecks.app/Contents/MacOS" "$stage/InterfaceChecks.app/Contents/Resources"
@@ -31,8 +32,14 @@ for source in Sources/Qingzhou/*.swift; do
 done
 objects=(.build/debug/Pow.build/*.o .build/debug/QingzhouKit.build/*.o .build/debug/CQingzhouRoute.build/*.o .build/debug/Yams.build/*.o .build/debug/CYaml.build/src/*.o)
 swiftc -parse-as-library -swift-version 5 -I .build/debug/Modules -I Vendor/Yams/Sources/CYaml/include -Xcc -fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap \
-    -module-cache-path .build/module-cache "${sources[@]}" "$stage/QingzhouApp.swift" \
-    scripts/interface-checks.swift "${objects[@]}" -o "$stage/InterfaceChecks.app/Contents/MacOS/InterfaceChecks"
+    -module-cache-path "$CLANG_MODULE_CACHE_PATH" "${sources[@]}" "$stage/QingzhouApp.swift" \
+    scripts/offscreen-view.swift scripts/interface-checks.swift "${objects[@]}" -o "$stage/InterfaceChecks.app/Contents/MacOS/InterfaceChecks"
 # 每次使用新目录和独立偏好域，不读取日常配置，不调用连接或恢复操作。
 fixture="$(mktemp -d "$stage/state.XXXXXX")"
-"$stage/InterfaceChecks.app/Contents/MacOS/InterfaceChecks" --test-directory "$fixture" --output "${1:-$PWD/.build/ui-evidence}" "${@:2}"
+executable="$stage/InterfaceChecks.app/Contents/MacOS/InterfaceChecks"
+# 受限环境不能向桌面注册应用，离屏检查直接运行同一份独立测试程序。
+if [[ "${2:-}" == --offscreen ]]; then
+    cp "$executable" "$stage/checks"
+    executable="$stage/checks"
+fi
+"$executable" --test-directory "$fixture" --output "${1:-$PWD/.build/ui-evidence}" "${@:2}"

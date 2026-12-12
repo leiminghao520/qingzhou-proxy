@@ -45,7 +45,7 @@ import QingzhouKit
     @Published var connection=Connection.disconnected {didSet{if connection != oldValue {connectedSince = connection == .connected ? dependencies.now() : nil};if connection != oldValue {invalidateDiagnostic();invalidateOfficeResults();if connection == .connected {publishOfficeConnectivity()}}}}
     @Published var startupStage:String?
     @Published var startupStartedAt:TimeInterval?
-    var startupGeneration=UUID()
+    private(set) var startup = ConnectionContext()
     @Published var runtimeState:AppState?
     @Published var activeRecovery:ConnectionRecoveryRecord?
     var noticeTask:Task<Void,Never>?
@@ -53,8 +53,6 @@ import QingzhouKit
     var forceOriginalOnce=false
     var helperAuthorizationAttempted=false
     lazy var recoveryStore=ConnectionRecoveryStore(url:directory.appendingPathComponent("connection-recovery.json"))
-    private var startupClient:CoreAPIClient?
-    private var startupProbeTask:Task<[ConnectivityResult],Never>?
     @Published var wakeRecoveryStatus=WakeRecoveryStatus(.idle)
     @Published var userWantsConnection=false
     @Published var networkWaiting=false
@@ -197,7 +195,7 @@ import QingzhouKit
     private var temporaryCore:CoreController?
     private var temporaryAPI:CoreAPIClient?
     var epoch=UUID() {didSet {if epoch != oldValue {invalidateDiagnostic();invalidateOfficeResults();if !wakeRebuilding {cancelWakeRecovery()}}}}
-    private var networkChanged=false
+    var networkChanged=false
     var coreFailed=false
     var helperFailureReason:String?
     private var sessionLockFD:Int32 = -1
@@ -316,131 +314,30 @@ import QingzhouKit
         defer {historyStatus=profileHistory.lastError}
         try store.commit(next);state=store.state;errorMessage=nil
     }
-    private func secrets(_ next:AppState,_ control:CoreControlContext) -> [String] {
+    func secrets(_ next:AppState,_ control:CoreControlContext) -> [String] {
         CredentialAuthorization.$allowsInteraction.withValue(false) {
             [control.secret]+next.nodes.flatMap{[(try? credentials.get($0.credentialRef)) ?? "",(try? credentials.get($0.credentialRef+".obfs")) ?? ""]}
         }
     }
     func checkStartup(_ generation:UUID) throws {
-        try Task.checkCancellation()
-        guard startupGeneration==generation,!stopRequested,!pendingRecovery else {throw CancellationError()}
+        try startup.check(generation)
+        guard !stopRequested, !pendingRecovery else { throw CancellationError() }
     }
-    private func startupProbes(port:Int?,client:CoreAPIClient,mode:ProxyMode,generation:UUID) async throws -> [ConnectivityResult] {
-        let task=Task {await self.connectivityProbe(port,client,mode)}
-        startupProbeTask=task
-        defer {startupProbeTask=nil}
-        let results=await withTaskCancellationHandler(operation:{await task.value},onCancel:{task.cancel()})
-        try checkStartup(generation)
-        return results
+    func cancelStartup() {
+        stableRecoveryTask?.cancel()
+        stableRecoveryTask = nil
+        startup.cancel()
+        startupStage = nil
+        startupStartedAt = nil
+    }
+    @discardableResult
+    func beginStartup() -> ConnectionContext {
+        cancelStartup()
+        startup = ConnectionContext()
+        return startup
     }
     func startService(_ next:AppState,profileID:UUID?=nil) async throws {
-        invalidateDiagnostic();eventSessionID=UUID();recordEvent(.connection,.started,.userRequest,profileID:profileID)
-        let generation=UUID();startupGeneration=generation
-        let total=DispatchTime.now().uptimeNanoseconds
-        startupStartedAt=ProcessInfo.processInfo.systemUptime
-        var attempts=0
-        var succeeded=false
-        defer {
-            networkReconnecting=false;startupStage=nil;startupStartedAt=nil
-            recordEvent(.connection,succeeded ? .succeeded:.failed,succeeded ? .connected:.startFailed,profileID:profileID)
-            log(ConnectionStageTiming(stage:"connectionTotal",milliseconds:Int((DispatchTime.now().uptimeNanoseconds-total)/1_000_000),succeeded:succeeded).summary+" attempts=\(attempts)")
-        }
-        try await startWithRecovery(next,generation:generation,profileID:profileID) { runtime in
-            try self.checkStartup(generation)
-            attempts+=1;self.networkReconnecting=false
-            self.log("连接准备 attempt=\(attempts) capture=\(runtime.captureMode.rawValue) dns=\(runtime.dnsPreference.rawValue)")
-            try await self.startServiceAttempt(runtime,generation:generation,profileID:profileID ?? self.currentProfileID)
-        }
-        succeeded=true
-    }
-    private func startServiceAttempt(_ next:AppState,generation:UUID,profileID:UUID?) async throws {
-        let timing=ConnectionTiming(),attemptBegan=ProcessInfo.processInfo.systemUptime
-        timing.begin("corePreparation");startupStage="准备网络与核心"
-        defer {timing.finish(succeeded:false);for sample in timing.samples {log(sample.summary);if !sample.succeeded,let phase=NetworkEventPhase(rawValue:sample.stage) {recordEvent(.connection,.failed,.startFailed,profileID:profileID,phase:phase)}}}
-        if next.captureMode == .systemProxy {try NetworkSafety.check()}
-        // 连接与后台重连不主动抢占前台焦点，避免自动更新订阅或菜单栏操作时弹出主窗口。
-        let control=try CoreControlContext.make();try PolicyValidator.validate(next)
-        core.secrets=secrets(next,control);networkChanged=false;coreFailed=false;helperFailureReason=nil
-        await capture.helper.setTimingObserver { [weak self] samples in
-            Task {@MainActor in
-                guard let self,self.startupGeneration==generation else {return}
-                for sample in samples {self.log(sample.summary)}
-            }
-        }
-        await capture.helper.setProgressObserver { [weak self] phase in
-            Task { @MainActor in
-                guard let self,self.startupGeneration==generation,!self.stopRequested else {return}
-                self.startupStage=HelperProgress.label(phase)
-            }
-        }
-        let client=CoreAPIClient(context:control)
-        startupClient=client
-        defer {startupClient=nil}
-        do {
-            try self.checkStartup(generation)
-            try await capture.start(next,credentials:credentials,control:control)
-            try self.checkStartup(generation)
-            timing.begin("fallback");startupStage="检查代理通道"
-            try await client.waitUntilReady()
-            guard CoreController.listening(next.listenPort) else {throw ProxyError("本地代理入口未监听")}
-            try self.checkStartup(generation)
-            try await client.initializeFallbacks(state: next)
-            try self.checkStartup(generation)
-            timing.begin("preCaptureProbe")
-            let results=try await startupProbes(port:next.listenPort,client:client,mode:next.mode,generation:generation)
-            try self.checkStartup(generation)
-            connectivityResults=results;reachability=ConnectivityResult.combinedSummary(results)
-            for result in results {log(result.summary)}
-            if next.dnsPreference == .httpsProxy,results.contains(where:{$0.status == .failed && $0.category == "DNS"}) {throw ConnectionFailure(.dns,"代理 DNS 解析失败")}
-            guard StartupConnectivityPolicy.allows(results,mode:next.mode) else {throw wakeStartupError(results)}
-            if ConnectivityHealth.evaluate(results) != .healthy {log("连通性探测尚未通过，继续连接并在后台复查；不因网站或测速超时退出")}
-            guard !networkChanged,!coreFailed else {throw ProxyError("启动期间核心或网络发生变化")}
-            timing.begin("captureActivation");startupStage="应用接管"
-            try await capture.activateTunnel()
-            log("连接里程碑 captureApplied elapsedMs=\(Int((ProcessInfo.processInfo.systemUptime-attemptBegan)*1000))")
-            try self.checkStartup(generation)
-            if next.captureMode.usesTunnel {
-                timing.begin("postCaptureProbe");startupStage="验证实际网络"
-                // 辅助服务核验路由与 DNS 不依赖探测结果，与接管后探测并发执行；任一步失败时另一项随作用域自动取消。
-                async let helperStatus=capture.wakeStatus()
-                let captured=try await startupProbes(port:nil,client:client,mode:next.mode,generation:generation)
-                try self.checkStartup(generation)
-                connectivityResults=captured;reachability=ConnectivityResult.combinedSummary(captured)
-                for result in captured {log("接管后 · "+result.summary)}
-                let status=try await helperStatus
-                try self.checkStartup(generation)
-                guard status.running else {throw ProxyError("TUN 保护流程已停止核心："+status.message)}
-                guard status.routesVerified==true,status.dnsVerified==true,status.protectionVerified==true,(next.captureMode != .compatible || status.proxyVerified==true) else {
-                    log("接管核验未通过：routes=\(String(describing:status.routesVerified)) dns=\(String(describing:status.dnsVerified)) protection=\(String(describing:status.protectionVerified)) proxy=\(String(describing:status.proxyVerified)) reason=\(status.wakeRecoveryReason?.rawValue ?? "unverified")；"+Redactor.redact(status.message))
-                    if status.wakeRecoveryReason == .networkNotReady {throw NetworkEnvironmentNotReady(status.message)}
-                    throw ProxyError("接管核验未通过："+status.message+"；"+(status.wakeRecoveryReason?.label ?? "保护状态未验证"))
-                }
-                if next.dnsPreference == .httpsProxy,captured.contains(where:{$0.status == .failed && $0.category == "DNS"}) {throw ConnectionFailure(.dns,"接管后代理 DNS 解析失败")}
-                guard StartupConnectivityPolicy.allows(captured,mode:next.mode) else {throw wakeStartupError(captured)}
-            }
-            timing.begin("systemProxyActivation")
-            try await capture.activateSystemProxy(port:next.listenPort,exceptions:next.bypassProxyExceptions)
-            if next.captureMode == .systemProxy {try await proxy.verifyApplied()}
-            try self.checkStartup(generation)
-            guard capture.running else {throw ProxyError("核心已经退出")}
-            timing.finish()
-            dependencies.downloader.networkEnvironmentChanged()
-            let businessStage=connectivityHealth == .healthy ? "businessVerified":"businessDegraded"
-            log("连接里程碑 "+businessStage+" elapsedMs=\(Int((ProcessInfo.processInfo.systemUptime-attemptBegan)*1000))")
-            // 活跃连接的恢复日志是正常备份，已核验接管成功后不再标记为恢复失败。
-            runtimeState=next;connection = .connected;activeBypasses=next.effectiveBypasses;bypassApplyFailure=nil;recoveryPending=false
-            startTelemetry(client,profileID:profileID)
-        } catch {
-            timing.finish(succeeded:false)
-            let original=error
-            log("启动失败阶段："+(startupStage ?? "未知")+"；原因："+original.localizedDescription)
-            startupStage="连接失败，正在恢复自有接管并保留外部网络"
-            timing.begin("recovery")
-            await client.shutdown()
-            // 失败后直接进入恢复，不在恢复前追加一次可能等待整份预算的诊断请求。
-            do{try await capture.emergencyRecover(preserveExternal:true);timing.finish()}catch{timing.finish(succeeded:false);recoveryPending=true;throw ProxyError("启动失败："+original.localizedDescription+"；"+error.localizedDescription)}
-            throw original
-        }
+        try await ConnectionCoordinator(model: self).start(next, profileID: profileID)
     }
     // 元数据和凭据仅在新配置实际应用成功后提交；失败时恢复原运行配置。
     func apply(_ tx:StoreTransaction,reconfigure:Bool=true,source:String="配置修改",affectedProfileID:UUID?=nil) async throws {
@@ -450,12 +347,7 @@ import QingzhouKit
         cancelWakeRecovery();invalidateDiagnostic();invalidateOfficeResults();tx.historySource=source
         defer {activeHistoryTransactionID=nil;historyStatus=profileHistory.lastError}
         do {
-            try await RuntimeTransaction.apply(tx,connected:reconfigure && connection == .connected,validate:{
-                try PolicyValidator.validate(tx.next)
-                if self.connection != .connected,tx.previous.protectsDisconnect,!tx.next.protectsDisconnect {try await self.capture.releaseDisconnectProtection()}
-                try store.prepareHistory(tx);self.activeHistoryTransactionID=tx.historyTransactionID
-                if reconfigure && self.connection == .connected && !tx.next.nodes.isEmpty {let context=try CoreControlContext.make();try await self.core.validate(config:ConfigBuilder.build(state:tx.next,credentials:self.credentials,control:context))}
-            },stop:{if self.capture.running || self.proxy.hasRecovery || self.connection == .connected {try await self.disconnectInternal()};if tx.previous.protectsDisconnect && !tx.next.protectsDisconnect {try await self.capture.releaseDisconnectProtection()}},start:{try await self.startService($0,profileID:tx.nextCatalog?.currentProfileID ?? store.catalog.currentProfileID)},commit:{tx.connectionVerified=reconfigure && self.connection == .connected;try store.commit(tx)},abort:{store.abort(tx)},restartPrevious:{try await self.startService($0,profileID:store.catalog.currentProfileID)})
+            try await ConnectionCoordinator(model: self).apply(tx, store: store, reconfigure: reconfigure)
             state=store.state;errorMessage=nil;invalidateOfficeResults();if connection == .connected {publishOfficeConnectivity()};synchronizeShortcut();recordEvent(.configuration,.succeeded,.configurationApplied,profileID:affectedProfileID)
             if reconfigure && connection == .connected{log("配置已更新，连通性检查通过")};if connection != .connected{connectivityResults=[]}
         }catch{state=store.state;recordEvent(.configuration,.failed,.configurationFailed,profileID:affectedProfileID);report(error);throw error}
@@ -491,46 +383,16 @@ import QingzhouKit
         } catch { report(error); return }
         cancelWakeRecovery();cancelConnectionWait();userWantsConnection=true;networkReleased=false
         busy=true;connection = .connecting;reachability="尚未检测";connectivityResults=ConnectivityResult.pending;defer{busy=false}
-        do {guard !recoveryPending,!proxy.hasRecovery else {throw ProxyError("请先恢复原代理")}
-            let status=try? await capture.helperStatus()
-            if status?.supportsManagedSystemProxy != true {
-                guard CredentialAuthorization.allowsInteraction else {throw ConnectionFailure(.permission,"自动连接需要可复用的辅助服务授权，请手动连接或在设置中安装辅助服务")}
-                guard !helperAuthorizationAttempted else {throw ConnectionFailure(.permission,"辅助服务尚未就绪，请在设置中安装或更新；不再自动重复申请授权")}
-                helperAuthorizationAttempted=true
-                try Data().write(to:directory.appendingPathComponent("helper-authorization-requested"),options:.atomic)
-                // 首次安装集中申请管理员授权；日常连接只复用已安装服务。
-                await capture.helper.closeChannel()
-                try await HelperInstaller.install(app:Bundle.main.bundleURL)
-                let installed=try await HelperReadiness.wait{try await self.capture.helperStatus()}
-                guard installed.supportsManagedSystemProxy==true else{throw ProxyError("安装后的辅助服务不支持系统代理授权复用")}
-            }
-            if claudeSafetyEnabled {
-                var preferences = claudeSafetyPreferences
-                preferences.proxyPaused = false
-                try ClaudeSafetyStore.save(preferences, to: claudeSafetyRecordURL)
-                claudeSafetyPreferences = preferences
-            }
-            try await startService(state);guard capture.running,!networkChanged else {throw ProxyError("连接期间核心退出或网络变化")};log(reachability)}catch {
-            let original=error
-            do{try await capture.emergencyRecover(preserveExternal:true);recoveryPending=false}catch{recoveryPending=true;report(error)}
-            stopTelemetry();connection = .error;report(original)
-            if !recoveryPending {
-                do {try await verifyConnectionReleased();networkReleased=true}catch{recoveryPending=true;report(error)}
-            }
-            if !recoveryPending,userWantsConnection,ConnectionFailureKind.classify(original) == .network {
-                wakeNeedsRebuild=true;routineRecovery=true
-                wakeIntent=(UUID(),eventSessionID,currentProfileID,epoch)
-                networkWaiting=true;beginWakeRecovery()
-            } else {userWantsConnection=false}
-        }
+        await ConnectionCoordinator(model: self).connect()
     }
-    func disconnectInternal(preserveExternal:Bool=false) async throws {stableRecoveryTask?.cancel();stableRecoveryTask=nil;runtimeState=nil;activeRecovery=nil;invalidateDiagnostic();activeBypasses=nil;startupGeneration=UUID();startupStage=nil;stopTelemetry();connection = .disconnecting;do{if preserveExternal {try await capture.emergencyRecover(preserveExternal:true)} else {try await capture.stop()};dependencies.downloader.networkEnvironmentChanged()}catch{recoveryPending=true;connection = .error;throw error};recoveryPending=proxy.hasRecovery;connection = .disconnected;connectivityResults=[];reachability="尚未检测";recordEvent(.connection,.succeeded,.disconnected);log("本次连接已停止；本地代理恢复完成，辅助服务是否恢复取决于本次接管状态")}
+    func disconnectInternal(preserveExternal: Bool = false) async throws {
+        try await ConnectionCoordinator(model: self).disconnect(preserveExternal: preserveExternal)
+    }
     func disconnect() async {
         userWantsConnection=false;cancelConnectionWait()
         cancelWakeRecovery()
         guard canStop else{return}
-        stableRecoveryTask?.cancel();stableRecoveryTask=nil;startupGeneration=UUID();startupStage=nil;startupProbeTask?.cancel()
-        if let startupClient {Task {await startupClient.shutdown()}}
+        cancelStartup()
         log("用户请求断开连接");stopTelemetry();cancelMeasurement();stopRequested=true
         if connection == .connecting {await capture.helper.closeChannel()}
         drainPendingDisconnect()
@@ -538,8 +400,7 @@ import QingzhouKit
     func recover() async {
         guard !claudeSafetyChanging,!recovering else{return}
         userWantsConnection=false;cancelConnectionWait();cancelWakeRecovery()
-        stableRecoveryTask?.cancel();stableRecoveryTask=nil;startupGeneration=UUID();startupStage=nil;startupProbeTask?.cancel()
-        if let startupClient {Task {await startupClient.shutdown()}}
+        cancelStartup()
         if connection == .connecting {await capture.helper.closeChannel()}
         claudeSafetyMonitor?.cancel()
         recovering=true;pendingRecovery=true;stopRequested=false

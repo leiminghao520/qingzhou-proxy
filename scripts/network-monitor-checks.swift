@@ -481,8 +481,9 @@ final class Service {
         var officeState=AppState();officeState.trustedCorporateDNS=[TrustedCorporateDNS(name:"隔离公司",serviceID:resolver.service,servers:resolver.servers,domains:["office.test"])]
         var officePrimary=resolver.service
         var officeDNS=resolver
+        var extraRoutes=[ProtectedRoute]()
         office.networkSnapshotRead={sample in
-            var value=NetworkSnapshot(primaryInterface:"en0",routes:NetworkSnapshot.parseRoutes(sample.table),resolvers:[officeDNS])
+            var value=NetworkSnapshot(primaryInterface:"en0",routes:NetworkSnapshot.parseRoutes(sample.table)+extraRoutes,resolvers:[officeDNS])
             value.primaryService=officePrimary
             return value
         }
@@ -491,6 +492,13 @@ final class Service {
         office.dynamicRules=try DynamicCaptureRules(directory:directory.appendingPathComponent("office-switch"),plan:office.capturePlan!)
         var officeTick=100.0;office.networkUptime={officeTick}
         check(office.capturePlan!.resolvers(for:"app.office.test").first?.service==resolver.service,"公司 Wi-Fi 初始匹配")
+        // 不影响出口的快照变化也要更新权威计划，否则恢复后的转发器会被旧身份拒绝。
+        let neighbor=ProtectedRoute(destination:"fe80::a/128",gateway:"link#11",interface:"en0",scope:"en0")
+        extraRoutes=[neighbor]
+        office.protectedQueriesSuspended=true
+        office.checkNetworkChange()
+        check(!office.protectedQueriesSuspended && office.capturePlan!.snapshot.routes.contains(neighbor) && office.starts==0,"同一路径恢复解析时发布新快照")
+        extraRoutes=[]
         officeDNS.servers=["192.168.99.1"];office.checkNetworkChange();officeTick += 1;office.checkNetworkChange()
         check(office.capturePlan!.resolvers(for:"app.office.test").isEmpty && office.starts==0,"DNS 变化撤销信任，企业域名不退回未知 DNS")
         officeDNS=resolver;officeTick += 1;office.checkNetworkChange();officeTick += 1;office.checkNetworkChange()

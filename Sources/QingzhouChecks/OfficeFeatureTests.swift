@@ -86,7 +86,7 @@ func runOfficeFeatureChecks() async throws {
     let tcp=SavedDiagnosticTarget(name:"隔离端口",host:"127.0.0.1",port:listener.port,test:.tcp)
     let passed=await TargetConnectionProbe.run(tcp,evidence:evidence,state:AppState(),connected:true)
     expectEqual(passed.code,"targetConnectionPassed")
-    var tls=tcp;tls.test = .tls
+    let tls = SavedDiagnosticTarget(name: tcp.name, host: tcp.host, port: tcp.port, test: .tls)
     let waiting=Task{await TargetConnectionProbe.run(tls,evidence:evidence,state:AppState(),connected:true)}
     let waiting2=Task{await TargetConnectionProbe.run(tls,evidence:evidence,state:AppState(),connected:true)}
     try await Task.sleep(nanoseconds:200_000_000)
@@ -126,19 +126,21 @@ func runOfficeFeatureChecks() async throws {
     print("PASS OfficeFeature.compatibilityTemplatesCommandsCadenceAndLoopbackCancellation")
 }
 
-private final class OfficeClosingProtocol:URLProtocol {
+// 延迟响应与停止回调通过锁同步停止标记。
+private final class OfficeClosingProtocol: URLProtocol {
     private let lock=NSLock()
     private var stopped=false
     override class func canInit(with request:URLRequest)->Bool {true}
     override class func canonicalRequest(for request:URLRequest)->URLRequest {request}
     override func startLoading() {
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.05) {[weak self] in
+        let responseWork = DispatchWorkItem { [weak self] in
             guard let self else{return};self.lock.lock();let stopped=self.stopped;self.lock.unlock();guard !stopped else{return}
             let response=HTTPURLResponse(url:self.request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!
             self.client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
             self.client?.urlProtocol(self,didLoad:Data("{\"uploadTotal\":0,\"downloadTotal\":0,\"connections\":[]}".utf8))
             self.client?.urlProtocolDidFinishLoading(self)
         }
+        DispatchQueue.global().asyncAfter(deadline: .now()+0.05, execute: responseWork)
     }
     override func stopLoading() {lock.lock();stopped=true;lock.unlock()}
 }
@@ -171,7 +173,7 @@ private final class OfficeLoopbackListener:@unchecked Sendable {
         }
         return value
     }
-    private func read(_ connection:NWConnection,count:Int,buffer:Data=Data(),completion:@escaping (Data)->Void) {
+    private func read(_ connection:NWConnection,count:Int,buffer:Data=Data(),completion:@escaping @Sendable (Data)->Void) {
         connection.receive(minimumIncompleteLength:1,maximumLength:count-buffer.count) {[weak self] data,_,done,error in
             guard let self else{return};var next=buffer;if let data {next.append(data)}
             if next.count==count {completion(next)}

@@ -25,7 +25,7 @@ public enum NetworkSafety {
         let dns=try NetworkInspection.command("/usr/sbin/scutil",["--dns"])
         if let reason=conflict(proxies:proxies,dns:excludingOwnedDNS(dns,owned:ownedDNS)){throw ProxyError(reason)}
     }
-    @MainActor public static func loopbackListening(_ host:String,_ port:Int) -> Bool {
+    nonisolated public static func loopbackListening(_ host:String,_ port:Int) -> Bool {
         guard (1...65535).contains(port) else{return false}
         if host != "::1" {return CoreController.listening(port)}
         let fd=socket(AF_INET6,SOCK_STREAM,0);guard fd>=0 else{return false};defer{close(fd)}

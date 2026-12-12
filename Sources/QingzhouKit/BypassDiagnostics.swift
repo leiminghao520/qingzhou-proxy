@@ -8,7 +8,7 @@ public struct BypassPathDiagnostic:Sendable {
     public init(rows:[String],hasFailure:Bool) {self.rows=rows;self.hasFailure=hasFailure}
 }
 public enum BypassDiagnostics {
-    public static func inspect(_ input:String,state:AppState,active:Bool,ownedTunnel:String?=nil,cancelled:@escaping ()->Bool={false},resolve:(String)throws->[String]=NetworkInspection.addresses,inspectEnterpriseDNS:Bool=true) throws -> BypassPathDiagnostic {
+    public static func inspect(_ input:String,state:AppState,active:Bool,ownedTunnel:String?=nil,cancelled:@escaping ()->Bool={false},resolve:(String)throws->[String]=NetworkInspection.addresses,inspectEnterpriseDNS:Bool=true,routeQuery:((String,Bool)throws->String)?=nil) throws -> BypassPathDiagnostic {
         let host=input.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard !host.isEmpty,!host.contains("/"),!host.contains("://") else {throw ProxyError("请输入不含协议、端口和路径的域名或 IP")}
         let isIP=(try? ConfigBuilder.validate(RoutingRule(kind:.cidr,value:host,action:.direct))) != nil
@@ -35,7 +35,8 @@ public enum BypassDiagnostics {
         let services=BypassNetworkService.read()
         for address in addresses.prefix(16) {
             guard !cancelled() else{throw CancellationError()}
-            let info=try backend.lookup(address,ipv6:address.contains(":")).queryText
+            let ipv6 = address.contains(":")
+            let info = try routeQuery?(address, ipv6) ?? backend.lookup(address, ipv6: ipv6).queryText
             let interface=NetworkInspection.routeField("interface",info) ?? "未知"
             let gateway=NetworkInspection.routeGateway(info) ?? "接口直连或不可确认"
             rows.append(address+" → "+interface+" / "+gateway)

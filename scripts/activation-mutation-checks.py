@@ -8,7 +8,7 @@ for name in ['Sources','scripts']:shutil.copytree(root/name,stage/name,dirs_exis
 shutil.copy2(root/'Package.swift',stage/'Package.swift')
 for name in ['Vendor','Resources']:
     if not (stage/name).exists():(stage/name).symlink_to(root/name,target_is_directory=True)
-cases=[('遗漏捕获优先级保护','Sources/QingzhouKit/CaptureRoutePlan.swift','route.contains($0) && $0.bits>=route.bits','false','capture-precedence-checks.sh'),('重新放大企业公网主机','Sources/QingzhouKit/CaptureRoutePlan.swift','let protected=plan.protectedRoutes','excluded += plan.protectedRoutes.filter{$0.scope==nil && index.state($0) == .owned}.map(\\.destination)\n        let protected=plan.protectedRoutes','capture-precedence-checks.sh'),('忽略竞争接管','Sources/QingzhouHelper/RouteWriter.swift','if let tunnel=journal?.interface','if let tunnel=Optional<String>.none','protection-startup-checks.sh')]
+cases=[('遗漏捕获优先级保护','Sources/QingzhouKit/CaptureRoutePlan.swift','route.contains($0) && $0.bits>=route.bits','false','capture-precedence-checks.sh'),('重新放大企业公网主机','Sources/QingzhouKit/CaptureRoutePlan.swift','let protected=(plan.protectedRoutes','excluded += plan.protectedRoutes.filter{$0.scope==nil && index.state($0) == .owned}.map(\\.destination)\n        let protected=(plan.protectedRoutes','capture-precedence-checks.sh'),('忽略竞争接管','Sources/QingzhouHelper/RouteWriter.swift','if let tunnel=journal?.interface','if let tunnel=Optional<String>.none','protection-startup-checks.sh')]
 results=[]
 def run(script):
     return subprocess.run(['bash','scripts/'+script],cwd=stage,capture_output=True,text=True,timeout=180)

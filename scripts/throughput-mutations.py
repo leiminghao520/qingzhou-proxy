@@ -27,7 +27,7 @@ mutations = [
 objects = []
 for pattern in ['QingzhouKit.build/*.o', 'CQingzhouRoute.build/*.o', 'Yams.build/*.o', 'CYaml.build/src/*.o']:
     objects += list((root / '.build/debug').glob(pattern))
-base = ['swiftc', '-parse-as-library', '-swift-version', '5', '-I', '.build/debug/Modules', '-I', 'Vendor/Yams/Sources/CYaml/include', '-Xcc', '-fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap', '-module-cache-path', '.build/module-cache']
+base = ['bash', str(root / 'scripts/swift-sdk.sh'), '-parse-as-library', '-swift-version', '5', '-I', '.build/debug/Modules', '-I', 'Vendor/Yams/Sources/CYaml/include', '-Xcc', '-fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap', '-module-cache-path', '.build/module-cache']
 rows = []
 for index, (name, old, new) in enumerate(mutations):
     if old not in source:

@@ -372,16 +372,27 @@ final class ClosingProtocol:URLProtocol {
         closeAllowed=true;try check(guardView.windowShouldClose(child),"编辑弹窗确认后允许关闭")
         guardView.detach();parent.endSheet(child);child.close();parent.close()
         let defaultConfirmation=SessionDraftStore()
-        let cancelTimer=Timer(timeInterval:0.05,repeats:true) {timer in
-            if NSApp.modalWindow != nil {NSApp.stopModal(withCode:.alertFirstButtonReturn);timer.invalidate()}
+        if ProcessInfo.processInfo.environment["QZ_CHECKS_OFFSCREEN"] == "1" {
+            // 窗口服务器不可用时仍构造真实确认框，检查按钮顺序和两种响应的处理。
+            var buttons=[String]()
+            let cancel=defaultConfirmation.confirm("隔离取消确认检查") { alert in
+                buttons=alert.buttons.map(\.title)
+                return .alertFirstButtonReturn
+            }
+            try check(buttons == ["继续编辑","放弃更改并继续"] && !cancel,"离屏确认框继续编辑不丢弃")
+            try check(defaultConfirmation.confirm("隔离丢弃确认检查",present:{_ in .alertSecondButtonReturn}),"离屏确认框明确丢弃才继续")
+        } else {
+            let cancelTimer=Timer(timeInterval:0.05,repeats:true) {timer in
+                if NSApp.modalWindow != nil {NSApp.stopModal(withCode:.alertFirstButtonReturn);timer.invalidate()}
+            }
+            RunLoop.main.add(cancelTimer,forMode:.modalPanel)
+            try check(!defaultConfirmation.confirm("隔离取消确认检查"),"默认确认框继续编辑不丢弃")
+            let discardTimer=Timer(timeInterval:0.05,repeats:true) {timer in
+                if NSApp.modalWindow != nil {NSApp.stopModal(withCode:.alertSecondButtonReturn);timer.invalidate()}
+            }
+            RunLoop.main.add(discardTimer,forMode:.modalPanel)
+            try check(defaultConfirmation.confirm("隔离丢弃确认检查"),"默认确认框明确丢弃才继续")
         }
-        RunLoop.main.add(cancelTimer,forMode:.modalPanel)
-        try check(!defaultConfirmation.confirm("隔离取消确认检查"),"默认确认框继续编辑不丢弃")
-        let discardTimer=Timer(timeInterval:0.05,repeats:true) {timer in
-            if NSApp.modalWindow != nil {NSApp.stopModal(withCode:.alertSecondButtonReturn);timer.invalidate()}
-        }
-        RunLoop.main.add(discardTimer,forMode:.modalPanel)
-        try check(defaultConfirmation.confirm("隔离丢弃确认检查"),"默认确认框明确丢弃才继续")
         let model=AppModel();try check(!model.loadingFailed,"隔离应用模型初始化")
         try await menuStabilityChecks(model)
         try telemetryChecks(model)

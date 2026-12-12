@@ -25,7 +25,7 @@ cases = [("基线", source)] + [(name, source.replace(old, new)) for name, old, 
 for index, (name, value) in enumerate(cases):
     path = stage / "ConnectionReliability.swift"
     path.write_text("import QingzhouKit\n" + value)
-    command = ["swiftc", "-parse-as-library", "-swift-version", "5", "-I", str(root / ".build/debug/Modules"), "-I", str(root / "Vendor/Yams/Sources/CYaml/include"), "-Xcc", "-fmodule-map-file=" + str(root / ".build/debug/CQingzhouRoute.build/module.modulemap"), str(path), str(root / "scripts/connection-recovery-checks.swift"), *objects, "-o", str(stage / "checks")]
+    command = ['bash', str(root / 'scripts/swift-sdk.sh'), "-parse-as-library", "-swift-version", "5", "-I", str(root / ".build/debug/Modules"), "-I", str(root / "Vendor/Yams/Sources/CYaml/include"), "-Xcc", "-fmodule-map-file=" + str(root / ".build/debug/CQingzhouRoute.build/module.modulemap"), str(path), str(root / "scripts/connection-recovery-checks.swift"), *objects, "-o", str(stage / "checks")]
     with (stage / f"{index}.log").open("w") as log:
         built = subprocess.run(command, cwd=root, stdout=log, stderr=log)
         if built.returncode:

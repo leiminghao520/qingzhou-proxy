@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 
 // 独立监护进程在应用被强制结束后停止核心，避免遗留进程占用监听端口。
 let arguments = CommandLine.arguments
@@ -12,9 +13,14 @@ child.standardInput = FileHandle.nullDevice
 child.standardOutput = FileHandle.standardOutput
 child.standardError = FileHandle.standardError
 let queue = DispatchQueue(label:"cn.qingzhou.supervisor")
-var stopping = false
+let stopping = OSAllocatedUnfairLock(initialState: false)
 func stopChild() {
-    if stopping {return};stopping = true
+    let first = stopping.withLock { flag in
+        guard !flag else { return false }
+        flag = true
+        return true
+    }
+    guard first else { return }
     if child.isRunning {
         child.terminate()
         queue.asyncAfter(deadline:.now()+2) {if child.isRunning {kill(child.processIdentifier,SIGKILL)}}

@@ -157,11 +157,11 @@ struct ShortcutSettingsDraft:Equatable {
         guard confirm(action) else{return false}
         pending.forEach{$0.discard()};return true
     }
-    func confirm(_ action:String)->Bool {
+    func confirm(_ action:String, present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() })->Bool {
         if let confirmDiscard {return confirmDiscard(action)}
         let alert=NSAlert();alert.messageText="尚有未应用的草稿"
         alert.informativeText="\(action)将放弃相关更改。草稿不会自动应用，当前连接不会因取消而改变。"
         alert.addButton(withTitle:"继续编辑");alert.addButton(withTitle:"放弃更改并继续")
-        return alert.runModal() == .alertSecondButtonReturn
+        return present(alert) == .alertSecondButtonReturn
     }
 }

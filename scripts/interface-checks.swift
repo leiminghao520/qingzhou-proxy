@@ -6,11 +6,11 @@ import QingzhouKit
 struct InterfaceChecks {
     @MainActor static func main() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(CommandLine.arguments.contains("--offscreen") ? .accessory : .regular)
         if let resources = Bundle.main.resourceURL, let icon = NSImage(contentsOf: resources.appendingPathComponent("AppIcon.icns")) {
             app.applicationIconImage = icon
         }
-        app.activate(ignoringOtherApps: true)
+        if !CommandLine.arguments.contains("--offscreen") { app.activate(ignoringOtherApps: true) }
         Task { @MainActor in
             do { try await run(); exit(0) }
             catch { print("INTERFACE_CHECKS_FAILED \(error)"); exit(1) }
@@ -19,6 +19,11 @@ struct InterfaceChecks {
     }
 
     @MainActor static func screenshot(_ window: NSWindow, to url: URL) throws {
+        if CommandLine.arguments.contains("--offscreen") {
+            guard let view = window.contentView else { throw ProxyError("缺少窗口内容") }
+            try saveOffscreenView(view, to: url)
+            return
+        }
         // 窗口截图保留原生侧栏与材质；视图缓存截图会漏掉独立合成的侧栏。
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -65,7 +70,11 @@ struct InterfaceChecks {
         try check(preferences.string(forKey: "appearancePreference") == nil, "首次使用默认跟随系统外观")
         let root = ContentView(model: model).defaultAppStorage(preferences).tint(Theme.accentBlue)
         let host = NSHostingView(rootView: AnyView(root))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = CheckWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        if CommandLine.arguments.contains("--offscreen") {
+            host.sizingOptions = []
+            host.setFrameSize(NSSize(width: 820, height: 620))
+        }
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         func settle() async {
@@ -74,7 +83,7 @@ struct InterfaceChecks {
         }
         func capture(_ name: String, _ appearance: NSAppearance.Name = .aqua) async throws {
             window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            if !CommandLine.arguments.contains("--offscreen") { NSApplication.shared.activate(ignoringOtherApps: true) }
             NSApplication.shared.appearance = NSAppearance(named: appearance)
             window.appearance = NSAppearance(named: appearance)
             await settle()
@@ -389,11 +398,14 @@ struct InterfaceChecks {
         preferences.synchronize()
         try check(UserDefaults(suiteName: suite)?.string(forKey: "appearancePreference") == "dark", "外观偏好持久保存")
         preferences.set(AppearancePreference.system.rawValue, forKey: "appearancePreference")
-        window.appearance = NSAppearance(named: .darkAqua)
+        // 系统外观由应用继承，SwiftUI 在撤销偏好时会清空窗口覆盖。
+        window.appearance = nil
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         await settle()
         try check(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua, "跟随系统恢复深色继承")
         try await capture("appearance-system-dark", .darkAqua)
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = nil
+        NSApp.appearance = NSAppearance(named: .aqua)
         await settle()
         try check(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua, "跟随系统响应浅色继承")
         try await capture("appearance-system-light")
@@ -407,7 +419,7 @@ struct InterfaceChecks {
         try check(UserDefaults(suiteName: suite)?.string(forKey: "interfaceMode") == "simple", "重新读取偏好保留用户选择")
         func component<V: View>(_ view: V, _ name: String, width: CGFloat = 550, height:CGFloat = 620, appearance:NSAppearance.Name = .aqua) async throws {
             let view = NSHostingView(rootView: view.padding(24).frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor)))
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
+            let panel = CheckWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
             panel.contentView = view
             panel.appearance = NSAppearance(named: appearance)
             panel.makeKeyAndOrderFront(nil)
@@ -450,7 +462,7 @@ struct InterfaceChecks {
         print("INTERFACE_CHECKS_OK assertions=\(checks) screenshots=\(screenshotCount)")
         if CommandLine.arguments.contains("--interactive") {
             window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            if !CommandLine.arguments.contains("--offscreen") { NSApplication.shared.activate(ignoringOtherApps: true) }
             print("INTERACTIVE_READY")
             fflush(stdout)
             let finish = output.appendingPathComponent("finish-interactive")

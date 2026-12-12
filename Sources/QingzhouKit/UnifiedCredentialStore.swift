@@ -1,15 +1,15 @@
 import Foundation
+import os
 
 // 授权策略跟随异步任务传递，后台任务不能借前台操作弹出系统窗口。
 public enum CredentialAuthorization {
     @TaskLocal public static var allowsInteraction = true
     @TaskLocal public static var attempt: Attempt?
-    public final class Attempt {
-        private let lock=NSLock()
-        private var denied=false
+    public final class Attempt: Sendable {
+        private let denied = OSAllocatedUnfairLock(initialState: false)
         public init() {}
-        public var cancelled:Bool {lock.lock();defer{lock.unlock()};return denied}
-        public func cancel() {lock.lock();denied=true;lock.unlock()}
+        public var cancelled: Bool { denied.withLock { $0 } }
+        public func cancel() { denied.withLock { $0 = true } }
     }
 }
 public struct MissingCredential: LocalizedError {

@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 bp=.build/panic-fix-coverage
 bash scripts/swift-local.sh build --build-path "$bp" -Xswiftc -profile-generate -Xswiftc -profile-coverage-mapping -Xcc -fprofile-instr-generate -Xcc -fcoverage-mapping --product QingzhouHelper
 objects=("$bp"/debug/QingzhouKit.build/*.o "$bp"/debug/CQingzhouRoute.build/*.o "$bp"/debug/Yams.build/*.o "$bp"/debug/CYaml.build/src/*.o)
@@ -10,7 +11,7 @@ for entry in native channel precedence plan_codec; do
     if [[ "$entry" == precedence ]]; then sources=(scripts/capture-precedence-checks.swift); fi
     if [[ "$entry" == plan_codec ]]; then sources=(scripts/capture-codec-checks.swift); fi
     swiftc -parse-as-library -swift-version 5 -profile-generate -profile-coverage-mapping -I "$bp/debug/Modules" -I Vendor/Yams/Sources/CYaml/include \
-        -Xcc "-fmodule-map-file=$bp/debug/CQingzhouRoute.build/module.modulemap" -module-cache-path .build/module-cache "${sources[@]}" "${objects[@]}" -o "$bp/$entry"
+        -Xcc "-fmodule-map-file=$bp/debug/CQingzhouRoute.build/module.modulemap" -module-cache-path "$CLANG_MODULE_CACHE_PATH" "${sources[@]}" "${objects[@]}" -o "$bp/$entry"
 done
 run="$(mktemp -d "$PWD/$bp/run.XXXXXX")"
 LLVM_PROFILE_FILE="$run/native-%p.profraw" "$bp/native"

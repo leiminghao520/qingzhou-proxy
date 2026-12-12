@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 scripts/swift-local.sh build --product Qingzhou
 stage="$PWD/.build/settings-scroll-checks"
 mkdir -p "$stage"
@@ -33,7 +34,7 @@ done
 objects=(.build/debug/Pow.build/*.o .build/debug/QingzhouKit.build/*.o .build/debug/CQingzhouRoute.build/*.o .build/debug/Yams.build/*.o .build/debug/CYaml.build/src/*.o)
 for variant in baseline candidate; do
     swiftc -parse-as-library -swift-version 5 -I .build/debug/Modules -I Vendor/Yams/Sources/CYaml/include -Xcc -fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap \
-        -module-cache-path .build/module-cache "${sources[@]}" "$stage/QingzhouApp.swift" \
+        -module-cache-path "$CLANG_MODULE_CACHE_PATH" "${sources[@]}" "$stage/QingzhouApp.swift" \
         "$stage/SettingsView-$variant.swift" scripts/settings-scroll-checks.swift "${objects[@]}" -o "$stage/$variant"
     fixture="$(mktemp -d "$stage/state.XXXXXX")"
     "$stage/$variant" --test-directory "$fixture" --result "$stage/$variant.json" --variant "$variant"

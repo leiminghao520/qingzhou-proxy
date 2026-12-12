@@ -283,7 +283,18 @@ final class DisconnectProtectionTests:CheckCase {
         try restarted.restoreAfterRestart();expectFalse(f.rules.contains("on !"));expectTrue(restarted.armed)
         f.rules="external rules";expectThrows(try restarted.suspend());expectThrows(try restarted.release());expectTrue(restarted.armed)
         f.rules=try String(contentsOf:dir.appendingPathComponent("disconnect-protection.conf"),encoding:.utf8)
-        try restarted.release();expectFalse(restarted.armed);expectFalse(f.enabled);expectEqual(f.rules,"")
+        // 沙箱可能禁止查询启动周期，此时应保留无法证明归属的启用引用。
+        let journal = try Data(contentsOf: dir.appendingPathComponent("disconnect-protection.json"))
+        let record = try JSONSerialization.jsonObject(with: journal) as? [String: Any]
+        let boot = try? NetworkInspection.command("/usr/sbin/sysctl", ["-n", "kern.boottime"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        expectEqual(record?["tokenBoot"] as? String, boot)
+        let bootKnown = boot != nil
+        try restarted.release()
+        expectFalse(restarted.armed)
+        expectEqual(f.rules, "")
+        expectEqual(f.enabled, !bootKnown)
+        expectEqual(f.commands.contains(["-X", f.token]), bootKnown)
+        expectEqual(restarted.releaseWarning != nil, !bootKnown)
         expectFalse(FileManager.default.fileExists(atPath:dir.appendingPathComponent("disconnect-protection.json").path))
         f.root="anchor \"unknown.vendor\" all\n"
         let fresh=DisconnectProtectionFirewall(directory:dir,command:f.execute)

@@ -27,6 +27,7 @@ public enum FallbackBootstrap {
 
     public static func initialize(
         groups: [PolicyGroup],
+        isolation: isolated (any Actor)? = #isolation,
         probe: @escaping @Sendable (UUID) async -> ProbeStatus,
         select: (UUID, UUID) async throws -> Void
     ) async throws -> [UUID: UUID] {

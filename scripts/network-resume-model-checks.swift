@@ -30,7 +30,7 @@ final class WakeModelProtocol:URLProtocol {
         check(model.connectionSummary.contains("第 2 次准备"), "重试阶段不能被通用状态遮盖")
         model.networkReconnecting = false
         model.startupStage = nil
-        let startupToken=model.startupGeneration
+        let startupToken=model.startup.generation
         try model.checkStartup(startupToken)
         model.busy=true
         await model.disconnect()
@@ -136,12 +136,17 @@ final class WakeModelProtocol:URLProtocol {
         let capture=CaptureController(core:model.core,proxy:model.proxy,helperRequest:{request in
             requests.append(request)
             if request.operation=="prepare" {helperRunning=true;pending=true}
-            if request.operation=="recover" {
+            if ["recover", "restoreNormalNetwork"].contains(request.operation) {
                 helperRunning=false
                 if recoveryFails {throw ProxyError("合成归档错误")}
                 pending=false
             }
             var reply=TunReply(ok:true,message:"合成状态",running:helperRunning)
+            reply.supportsNormalNetworkRecovery = true
+            if request.operation == "restoreNormalNetwork" {
+                reply.disconnectProtectionArmed = false
+                reply.normalNetworkRecoveryPhase = "normalRecoveryCompleted"
+            }
             reply.supportsExternalRecovery=true;reply.recoveryPending=pending;reply.safeToQuit=releaseSafe
             return reply
         })
@@ -154,7 +159,7 @@ final class WakeModelProtocol:URLProtocol {
         for _ in 0..<200 where model.recovering {try await Task.sleep(nanoseconds:5_000_000)}
         check(!model.recovering && !model.recoveryPending,"手动恢复完成后解除恢复锁")
         check(model.connection == .disconnected && model.errorMessage==nil,"恢复成功清除旧错误")
-        check(requests.contains{$0.operation=="recover" && $0.preserveExternal==true},"恢复按钮必须走保留外部网络入口")
+        check(requests.suffix(3).map(\.operation) == ["maintenanceStatus", "restoreNormalNetwork", "acknowledgeNormalRecovery"],"手动恢复必须先核对能力，配置落盘后确认恢复")
         recoveryFails=true
         try await capture.start(state,credentials:MemoryCredentials(),control:control)
         model.recoveryPending=true
@@ -270,7 +275,18 @@ final class WakeModelProtocol:URLProtocol {
             reply.wakeRecoveryReason = .ownershipConflict
             await inspect(.stop(.ownershipConflict),"明确的代理外部修改仍立即停止")
             reply.wakeRecoveryReason=nil
-            reply.proxyVerified=true;model.wakeNetworkReady={false};await inspect(.failed(.networkNotReady),"物理网络延迟就绪进入确认而非冲突")
+            // 失网后会释放自有接管，并核验保留的断线保护；夹具必须返回已释放的真实语义。
+            reply.proxyVerified = true
+            reply.running = false
+            reply.safeToQuit = true
+            reply.supportsExternalRecovery = true
+            reply.disconnectProtectionArmed = true
+            reply.claudeSafetyProtectionVerified = true
+            reply.claudePFPolicyVersion = ClaudePFPolicy.version
+            model.wakeNetworkReady={false};await inspect(.failed(.networkNotReady),"物理网络延迟就绪进入确认而非冲突")
+            check(model.networkReleased && model.wakeNeedsRebuild, "等待网络时必须先确认自有接管已释放")
+            model.wakeNeedsRebuild = false
+            reply.running = true
             model.wakeNetworkReady={true};model.busy=true;await inspect(.helperRecovering,"旧重建尚未收尾时不并发探测")
             model.busy=false;await model.api?.shutdown();model.api=nil;await inspect(.failed(.controlUnavailable),"控制客户端缺失不伪报节点失败")
             let cancelled=Task{@MainActor in await model.checkWakeSession()};cancelled.cancel()
@@ -310,6 +326,10 @@ final class WakeModelProtocol:URLProtocol {
                 if request.operation=="recover" {check(request.preserveExternal==true,"日常恢复耗尽必须保留外部网络")}
                 var reply=TunReply(ok:true,message:"隔离释放",running:request.operation=="prepare")
                 reply.supportsExternalRecovery=true;reply.recoveryPending=false
+                reply.safeToQuit = true
+                reply.disconnectProtectionArmed = true
+                reply.claudeSafetyProtectionVerified = true
+                reply.claudePFPolicyVersion = ClaudePFPolicy.version
                 return reply
             })
             var routineTunnel=AppState();routineTunnel.captureMode = .tun

@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 bash scripts/swift-local.sh build --product QingzhouChecks > .build/subscription-build.log 2>&1
 stage="$PWD/.build/subscription-stability"
 mkdir -p "$stage"

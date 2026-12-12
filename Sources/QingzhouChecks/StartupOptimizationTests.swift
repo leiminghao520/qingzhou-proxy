@@ -1,7 +1,9 @@
 import Foundation
+import os
 import QingzhouKit
 
-private final class PreparationCounter {
+// 并发准备与取消共用计数器，所有可变字段的读写都由同一把锁保护。
+private final class PreparationCounter: @unchecked Sendable {
     private let lock=NSLock()
     private var active=0
     private var peak=0
@@ -15,10 +17,9 @@ private final class PreparationCounter {
 }
 
 private final class StartupFixtureProtocol:URLProtocol {
-    private static let lock=NSLock()
-    private static var cancellations=0
+    private static let cancellations = OSAllocatedUnfairLock(initialState: 0)
     private var work:DispatchWorkItem?
-    static var cancelledRequests:Int {lock.lock();defer{lock.unlock()};return cancellations}
+    static var cancelledRequests:Int {cancellations.withLock { $0 }}
     override class func canInit(with request:URLRequest)->Bool {true}
     override class func canonicalRequest(for request:URLRequest)->URLRequest {request}
     override func startLoading() {
@@ -42,7 +43,7 @@ private final class StartupFixtureProtocol:URLProtocol {
     }
     override func stopLoading() {
         work?.cancel()
-        Self.lock.lock();Self.cancellations+=1;Self.lock.unlock()
+        Self.cancellations.withLock { $0 += 1 }
     }
 }
 

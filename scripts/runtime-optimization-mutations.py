@@ -29,8 +29,8 @@ mutations = [
     ("事件风暴不合并", "NetworkCheckScheduler.swift", "guard !scheduled, !running else", "guard !running else"),
     ("取消仍执行旧检查", "NetworkCheckScheduler.swift", "guard !cancelled else { return }", "guard true else { return }"),
     ("重规划重复采样", "NetworkMonitor.swift", "currentSnapshot(sample: sample)", "currentSnapshot()"),
-    ("忽略 DNS 冲突", "NetworkMonitor.swift", "if currentDNS != expected", "if false"),
-    ("忽略路由冲突", "NetworkMonitor.swift", "issues += CaptureOwnership.protectionIssues(owned:expectedRoutes,preserved:record.preservedRoutes ?? [],actual:routes)", "issues += []"),
+    ("忽略 DNS 冲突", "DynamicNetwork.swift", "var issues=dnsServiceIssues()", "var issues=[String]()"),
+    ("忽略路由冲突", "NetworkMonitor.swift", "issues += CaptureOwnership.protectionIssues(owned:expectedRoutes,preserved:record.preservedRoutes ?? [],actual:confirmed)", "issues += []"),
 ]
 
 
@@ -45,7 +45,7 @@ assert run([str(STAGE / ".build/debug/QingzhouChecks"), "optimization-checks"], 
 assert run(["bash", "scripts/network-monitor-checks.sh"], STAGE / "baseline-helper.log") == 0
 results = []
 for index, (name, filename, old, new) in enumerate(mutations):
-    folder = "QingzhouHelper" if filename == "NetworkMonitor.swift" else "QingzhouKit"
+    folder = "QingzhouHelper" if filename in ("NetworkMonitor.swift", "DynamicNetwork.swift") else "QingzhouKit"
     path = STAGE / "Sources" / folder / filename
     original = (ROOT / "Sources" / folder / filename).read_text()
     if old not in original:

@@ -24,7 +24,7 @@ for name,old,new in mutations:
     assert old in source,name
     target=root/'.build/managed-mutant.swift';target.write_text(source.replace(old,new,1))
     binary=root/'.build/managed-mutant'
-    command=['swiftc','-parse-as-library','-swift-version','5','-I','.build/debug/Modules','-I','Vendor/Yams/Sources/CYaml/include','-Xcc','-fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap','-module-cache-path','.build/module-cache',str(target),'Sources/QingzhouHelper/HelperJournal.swift','Sources/QingzhouHelper/HelperRecoveryRecords.swift','scripts/managed-system-proxy-checks.swift',*[str(p) for p in objects],'-o',str(binary)]
+    command=['bash', str(root / 'scripts/swift-sdk.sh'),'-parse-as-library','-swift-version','5','-I','.build/debug/Modules','-I','Vendor/Yams/Sources/CYaml/include','-Xcc','-fmodule-map-file=.build/debug/CQingzhouRoute.build/module.modulemap','-module-cache-path','.build/module-cache',str(target),'Sources/QingzhouHelper/HelperJournal.swift','Sources/QingzhouHelper/HelperRecoveryRecords.swift','scripts/managed-system-proxy-checks.swift',*[str(p) for p in objects],'-o',str(binary)]
     built=subprocess.run(command,cwd=root,capture_output=True,text=True)
     if built.returncode:raise RuntimeError(name+': '+built.stderr)
     result=subprocess.run([str(binary)],cwd=root,capture_output=True,timeout=15)

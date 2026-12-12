@@ -145,7 +145,7 @@ public struct HelperConnectionError:Error,LocalizedError,Sendable {
 }
 public enum HelperReadiness {
     // 只重试启动窗口内的连接错误；协议、身份校验和恢复冲突必须立即报告。
-    public static func wait(timeout:TimeInterval=5,interval:TimeInterval=0.2,query:() async throws -> TunReply) async throws -> TunReply {
+    public static func wait(timeout:TimeInterval=5,interval:TimeInterval=0.2,isolation: isolated (any Actor)? = #isolation,query:() async throws -> TunReply) async throws -> TunReply {
         let deadline=Date().addingTimeInterval(max(0,timeout))
         while true {
             do {return try await query()}
@@ -289,7 +289,7 @@ public enum NetworkInspection {
         guard currentInterface==interface,currentGateway==gateway else{throw ProxyError("准备期间默认网络已变化，未接管网络")}
         if let reason=conflicts(vpn:vpn,routes:routes,proxies:proxies){throw ProxyError("准备期间网络接管状态已变化："+reason)}
     }
-    public static func boundedAddresses(_ host:String,timeout:TimeInterval=3,resolver:@escaping @Sendable (String) throws -> [String]=NetworkInspection.addresses) throws -> [String] {
+    public static func boundedAddresses(_ host:String,timeout:TimeInterval=3,resolver:@escaping @Sendable (String) throws -> [String] = { try NetworkInspection.addresses($0) }) throws -> [String] {
         guard timeout>0,timeout<=10 else{throw ProxyError("DNS 等待预算无效")}
         let result=AddressResolutionResult(),completed=DispatchSemaphore(value:0)
         // 解析只读取网络状态；超时后不能继续执行任何接管步骤。

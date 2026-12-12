@@ -1,7 +1,8 @@
 import Foundation
 import QingzhouKit
 
-final class ThroughputFixtureProtocol:URLProtocol {
+// 延迟响应和取消都持有同一把锁，停止后不再投递数据。
+final class ThroughputFixtureProtocol: URLProtocol {
     private let gate=NSLock()
     private var stopped=false
     override class func canInit(with request:URLRequest)->Bool {true}
@@ -21,12 +22,12 @@ final class ThroughputFixtureProtocol:URLProtocol {
         if path=="/cancel" {client?.urlProtocol(self,didFailWithError:URLError(.cancelled));return}
         if path=="/other-error" {client?.urlProtocol(self,didFailWithError:NSError(domain:"fixture",code:1));return}
         let count=path=="/empty" ? 0:path=="/truncated" ? 4:path=="/overflow" ? 16:8
-        let block={ [self] in
+        let block = DispatchWorkItem { [self] in
             gate.lock();defer{gate.unlock()};guard !stopped else{return}
             client?.urlProtocol(self,didLoad:Data(repeating:120,count:count))
             client?.urlProtocolDidFinishLoading(self)
         }
-        if path=="/slow" {DispatchQueue.global().asyncAfter(deadline:.now()+0.06,execute:block)}else{block()}
+        if path=="/slow" {DispatchQueue.global().asyncAfter(deadline:.now()+0.06,execute:block)}else{block.perform()}
     }
     override func stopLoading() {gate.lock();stopped=true;gate.unlock()}
 }

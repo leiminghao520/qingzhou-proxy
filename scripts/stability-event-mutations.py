@@ -30,7 +30,7 @@ for ordinal, (name, before, after) in enumerate([('baseline', '', '')] + mutatio
     if before and source.count(before) != 1:
         raise RuntimeError('变异锚点不唯一：' + name)
     variant.write_text(source.replace(before, after, 1) if before else source)
-    compile_result = subprocess.run(['swiftc', '-parse-as-library', '-swift-version', '5', str(variant), str(stage / 'Checks.swift'), '-o', str(executable)], capture_output=True, text=True)
+    compile_result = subprocess.run(['bash', str(root / 'scripts/swift-sdk.sh'), '-parse-as-library', '-swift-version', '5', str(variant), str(stage / 'Checks.swift'), '-o', str(executable)], capture_output=True, text=True)
     (stage / f'compile-{ordinal}.log').write_text(compile_result.stdout + compile_result.stderr)
     if compile_result.returncode:
         raise RuntimeError('变异编译失败，不计为检出：' + name)

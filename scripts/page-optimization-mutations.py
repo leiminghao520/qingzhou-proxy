@@ -8,6 +8,8 @@ stage.mkdir(parents=True,exist_ok=True)
 names=['ListProjection.swift','NodeListViewModel.swift','SessionDraftStore.swift']
 sources={name:(root/'Sources/Qingzhou'/name).read_text() for name in names}
 driver=(root/'scripts/page-optimization-checks.swift').read_text().split('        let parent=NSWindow(')[0]+'        print("LOGIC_CHECKS_OK")\n    }\n}\n'
+# 独立逻辑驱动去除依赖完整应用的界面辅助方法，保留全部列表和草稿断言。
+driver=driver[:driver.index('    @MainActor static func telemetryChecks')] + driver[driver.index('    @MainActor static func run()'):]
 (stage/'checks.swift').write_text(driver)
 legacy=subprocess.check_output(['git','show','HEAD:Sources/Qingzhou/NodeListViewModel.swift'],cwd=root,text=True)
 (stage/'legacy.swift').write_text(legacy.replace('NodeListViewModel','LegacyNodeListViewModel'))
@@ -34,7 +36,7 @@ def run_case(label,changed=None):
   if changed and name==changed[0]:
    assert changed[1] in text,(label,changed[1]);text=text.replace(changed[1],changed[2],1)
   (folder/name).write_text(text)
- command=['swiftc','-parse-as-library','-swift-version','5','-I',str(root/'.build/debug/Modules'),'-I',str(root/'Vendor/Yams/Sources/CYaml/include'),'-Xcc','-fmodule-map-file='+str(root/'.build/debug/CQingzhouRoute.build/module.modulemap'),'-module-cache-path',str(root/'.build/module-cache')]+[str(folder/name) for name in names]+[str(stage/'legacy.swift'),str(stage/'checks.swift')]+list(map(str,objects))+['-o',str(folder/'checks')]
+ command=['bash', str(root / 'scripts/swift-sdk.sh'),'-parse-as-library','-swift-version','5','-I',str(root/'.build/debug/Modules'),'-I',str(root/'Vendor/Yams/Sources/CYaml/include'),'-Xcc','-fmodule-map-file='+str(root/'.build/debug/CQingzhouRoute.build/module.modulemap'),'-module-cache-path',str(root/'.build/module-cache')]+[str(folder/name) for name in names]+[str(stage/'legacy.swift'),str(stage/'checks.swift')]+list(map(str,objects))+['-o',str(folder/'checks')]
  build=subprocess.run(command,cwd=root,capture_output=True,text=True,timeout=90)
  (folder/'build.log').write_text(build.stdout+build.stderr)
  if build.returncode:return 'compile-error'
