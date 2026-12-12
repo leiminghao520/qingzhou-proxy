@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import runpy
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 import privileged_helper as helper
+from helper import OperationsHelper
 
 
 def test_status_generation_and_subprocess_arguments(monkeypatch):
@@ -12,6 +14,7 @@ def test_status_generation_and_subprocess_arguments(monkeypatch):
     monkeypatch.setattr(helper.subprocess,'run',process)
     result=helper.status()
     assert result['ok'] and result['generation']=='active' and result['vless']=='active'
+    assert not result.get('can_sync_vless')
     assert process.call_args.args[0][-2:]==['--property=InvocationID','--value']
     process.return_value=SimpleNamespace(returncode=1,stdout='inactive\n',stderr='')
     no_vless=helper.status()
@@ -44,3 +47,16 @@ def test_cli_failure_returns_nonzero(monkeypatch,capsys):
     monkeypatch.setattr(helper.subprocess,'run',lambda *a,**kw:SimpleNamespace(returncode=1,stdout='',stderr=''))
     with pytest.raises(SystemExit) as error:runpy.run_module('privileged_helper',run_name='__main__')
     assert error.value.code==1 and 'validation failed' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('result,allowed', [
+    (SimpleNamespace(returncode=0), True),
+    (SimpleNamespace(returncode=1), False),
+    (subprocess.TimeoutExpired('sudo', 2), False),
+    (FileNotFoundError('sudo'), False),
+])
+def test_sync_permission_checks_exact_command_without_running_it(monkeypatch, result, allowed):
+    run = Mock(side_effect=[result])
+    monkeypatch.setattr(subprocess, 'run', run)
+    assert OperationsHelper('/helper').can_sync_vless() is allowed
+    assert run.call_args.args[0] == ['sudo', '-n', '-l', '--', '/helper', 'sync-vless']

@@ -20,6 +20,18 @@ class OperationsHelper:
             raise RuntimeError(proc.stderr.decode(errors="replace")[-500:] or "helper failed")
         return json.loads(proc.stdout.decode() or "{}")
 
+    def can_sync_vless(self):
+        # 用后台账号查询精确命令的 sudo 策略，不执行同步，也不以 root 的权限推断。
+        try:
+            result = subprocess.run(
+                ["sudo", "-n", "-l", "--", self.helper_path, "sync-vless"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=2, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
     def call(self, operation, payload=None):
         if operation not in self.ALLOWED:
             raise ValueError("operation is not allowed")

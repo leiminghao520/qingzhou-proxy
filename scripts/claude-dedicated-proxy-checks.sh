@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/swift-sdk.sh
 stage="$PWD/.build/claude-dedicated-checks"
 mkdir -p "$stage"
 bash scripts/swift-local.sh build --product Qingzhou > "$stage/build.log" 2>&1

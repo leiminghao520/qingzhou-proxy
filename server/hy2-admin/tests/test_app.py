@@ -366,7 +366,9 @@ def test_shadowrocket_import(env):
     assert shadowrocket_import_link('https://example.com/s/tok+a/shadowrocket.conf', 'LA') == 'shadowrocket://add/' + sub_uri
 
 
-def test_devices_page_scoped_overview_fuzzy_audit(env):
+def test_devices_page_scoped_overview_fuzzy_audit(env, monkeypatch):
+    # 固定在北京时间中午，避免采样跨过今日用量的零点边界。
+    monkeypatch.setattr('metrics.utcnow', lambda: datetime(2026, 12, 1, 4, 0))
     u1 = user(env, 'alice')
     u2 = user(env, 'bob')
     d1 = device(env, u1['id'], name='MacBookPro', client='mihomo')
@@ -394,7 +396,7 @@ def test_devices_page_scoped_overview_fuzzy_audit(env):
     assert b'alice' in env[1].get('/audit?target=LIC').data
 
 
-def test_operations_cache_and_vless(env, tmp_path):
+def test_operations_cache_and_vless(env, tmp_path, monkeypatch):
     u1 = user(env, 'alice')
     d1 = device(env, u1['id'], name='MacBookPro', client='mihomo')
     with closing(connect(env[0].config['DATABASE'])) as conn, conn:
@@ -408,9 +410,16 @@ def test_operations_cache_and_vless(env, tmp_path):
     env[0].config['VLESS_PUBLIC_CONFIG'] = str(vless_cfg)
     assert '手动同步 TCP 授权' not in env[1].get('/operations').data.decode()
     calls = []
-    env[0].operations.runner = lambda op, payload=None: calls.append(op) or {'ok': True, 'can_sync_vless': True}
+    env[0].operations.runner = lambda op, payload=None: calls.append(op) or {'ok': True, 'vless': 'active'}
+    monkeypatch.setattr(env[0].operations, 'can_sync_vless', lambda: False)
+    assert '手动同步 TCP 授权' not in env[1].get('/operations').text
+    assert post(env, '/operations', operation='sync-vless').status_code == 403
+    assert 'sync-vless' not in calls
+    monkeypatch.setattr(env[0].operations, 'can_sync_vless', lambda: True)
+    calls.clear()
     assert post(env, '/operations', operation='sync-vless').status_code == 302
-    assert calls == ['sync-vless']
+    assert calls == ['status', 'sync-vless']
+    assert query(env, "SELECT metadata FROM audit_log WHERE action='sync_vless'")[0][0] == 'success'
     ops_html = env[1].get('/operations').data.decode()
     assert 'lhins-test' in ops_html and 'pkg-1' in ops_html and '手动同步 TCP 授权' in ops_html
     detail_html = env[1].get(f"/users/{u1['id']}/devices/{d1['id']}").data.decode()

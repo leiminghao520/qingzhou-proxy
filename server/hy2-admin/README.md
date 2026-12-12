@@ -8,7 +8,9 @@
 
 `vless.py` 使用设备密码与 auth_id 派生稳定 UUID，密码轮换后 UUID 随之改变。`vless_sync.py` 由 root 运行，只读设备数据库；只允许启用用户下的启用设备。创建设备、启停设备或用户、轮换设备凭据后同步 TCP 授权列表；名称和备注修改不触发同步，有变化时重启 TCP 服务并断开旧连接。同步失败返回 503，数据库变更仍保留；读取、解密或重启失败会关闭 TCP 服务，避免旧授权继续有效。HY2 认证与连接不因此重启。
 
-root 桥接器新增唯一固定操作 `sync-vless`，sudoers 必须单独允许此精确命令；它通过独立 systemd 任务加载 `/etc/hy2-admin.env` 并运行同步模块。模块使用文件锁串行读取和更新，避免并发变更丢失。部署还应配置每 30 秒运行的补偿 timer，恢复同步异常；服务文件见 `deploy/qz-vless-sync.*`。
+仓库的 `deploy/hy2-admin-sudoers` 仅允许 `status` 和 `reload`，默认不显示手动同步按钮。运维页仅在配置了 VLESS、检测到服务单元且后台账号通过 `sudo -n -l` 对指定 helper 的 `sync-vless` 命令授权检查时显示按钮，提交时再次检查。查询失败或超时按无权限处理。授权检查不能保证同步成功，实际结果以 helper 返回的 `ok` 和审计结果为准。
+
+启用 TCP 同步需要部署方另行决定是否给该精确命令授予免密权限。若已配置 VLESS 但缺少授权，自动同步仍会在本地提交后尝试并返回 503，需核对补偿任务。root 桥接器通过独立 systemd 任务加载 `/etc/hy2-admin.env` 并运行同步模块。模块使用文件锁串行读取和更新，避免并发变更丢失。部署还应配置每 30 秒运行的补偿 timer，恢复同步异常；服务文件见 `deploy/qz-vless-sync.*`。
 
 新增节点流量目前不计入既有 HY2 的 `Subscription-Userinfo` 和设备 HY2 流量报表。客户端已下载的旧配置需要更新后才会获得轮换凭据。2026-10-28 最初单独发放的临时共享 TCP 链接已由设备专属凭据替代。
 
@@ -39,11 +41,20 @@ flask --app 'app:create_app()' run --host 127.0.0.1 --port 8787
 
 bootstrap 输出首次登录密码和 TOTP 绑定地址，必须按敏感凭据保管。首次登录强制修改密码。在“用户与设备”中创建唯一 owner，再登记实际设备。已有数据库无需重新 bootstrap。
 
-运行回归测试：
+## 本地回归测试
+
+macOS 和 Linux 均可从仓库根目录执行以下步骤。准备好 uv 和当前平台的 `age`、`age-keygen`。备份测试会实际加解密并验证失败时的原子性。可用 Go 执行 `bash scripts/build-age.sh` 构建这两个工具，或通过系统包管理器安装。设置 `AGE_TEST_TOOLS` 时只查该目录，未设置时依次查仓库的 `.build/age-tools` 和 `PATH`。缺少工具会报错。
 
 ```sh
-python -m pytest -q
+test_dir="$(mktemp -d)"
+uv venv --python 3.12 "$test_dir/venv"
+python_bin="$test_dir/venv/bin/python"
+cd server/hy2-admin
+uv pip install --python "$python_bin" -r requirements.txt -r requirements-client.txt
+"$python_bin" -B -m pytest -p no:cacheprovider -q
 ```
+
+`requirements.txt` 提供后台基础依赖，`requirements-client.txt` 引用它并补齐腾讯云 SDK。全套测试使用临时数据库和模拟云接口，无需线上凭据。
 
 ## 管理行为
 
@@ -51,7 +62,7 @@ python -m pytest -q
 - 用户显示名称、备注可编辑；账号标识固定。用户启停作用于全部设备，但重新启用用户不会恢复被单独停用的设备。
 - 每台设备保存人工登记的平台、客户端和备注。凭据加密存储，订阅令牌使用 SHA-256 索引查找；不可将设备登记信息理解为网络自动探测结果。
 - 每台设备的节点订阅、完整配置、二维码均独立。完整配置用于配置导入，通用 HY2 文件内是节点 URI；不是所有客户端都能直接扫描订阅 URL。
-- 停用／轮换先提交失效状态，再断开已有连接。失败会进入持久化重试队列；队列中的设备不能重新认证，包括已轮换的新凭据，直到断开成功。
+- 停用设备或轮换凭据时，设备更新、清除该设备联动令牌和未兑配对码、登记待断开任务、写入审计在同一事务中完成。提交后才同步 TCP 并处理断开任务。同步失败仍保留待断开任务，重试成功后旧联动授权也不会恢复。队列中的设备不能重新认证，包括已轮换的新凭据，直到断开成功。
 - owner 免限额，但可手动撤销；停用 owner 用户或停用／轮换其设备需要后台密码与 TOTP 二次校验。
 - 没有用户自助门户、收费、自动限额或访问目的地采集。
 
@@ -62,7 +73,7 @@ python -m pytest -q
 - /users/<user_id>/devices：创建设备；/users/<user_id>/devices/<device_id>：查看、编辑、启停、轮换。必须是后台会话，并对写操作验证 CSRF；校验设备所属用户。
 - /s/<token>/<format>：以设备令牌获取指定格式；旧账号令牌不再受理。所有订阅禁止缓存、索引，不在日志记录完整请求路径。
 - collect_stats.py：每分钟采集，并重试断开任务。统计 API 只监听本机，设置 HY2_STATS_URL 和 HY2_STATS_SECRET。
-- privileged_helper.py：只允许读取服务状态和校验／重载 Nginx。后台没有写代理配置、重启代理或单独回滚代理配置的权限。
+- privileged_helper.py：支持读取服务状态、校验并重载 Nginx，以及单独授权的 TCP 同步。仓库默认 sudoers 仅开放前两项。
 - deploy/release.py：root 在授权维护窗口手动执行的配套快照、切换和整体恢复工具；不加入后台 sudoers。
 
 设备认证不可用时，新连接被拒绝；已建立连接由代理进程维持。后台页面进程重启不会重启认证进程。数据库不可用会阻止新认证。

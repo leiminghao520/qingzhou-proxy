@@ -186,17 +186,20 @@ def create_app(test_config=None):
     def friendly_error(error):
         return render_template('error.html', code=error.code, message={400:'输入不完整或表单已过期，请返回检查。',403:'验证失败或无权执行此操作。',404:'页面或订阅不存在，可能已失效。',413:'提交内容过大。',503:'资料已保存，TCP 授权待同步。请勿重复提交；稍后检查服务状态或重试同步。'}[error.code]), error.code
 
-    def save(action, target):
-        audit(g.db, session['admin'], action, str(target))
+    def sync_vless():
+        try:
+            return app.operations.call('sync-vless').get('ok') is True
+        except Exception:
+            return False
+
+    def save(action, target, metadata=None):
+        audit(g.db, session['admin'], action, str(target), metadata)
         g.db.commit()
         if app.config['VLESS_PUBLIC_CONFIG'] and action in {'create_device','disable_device','enable_device','rotate_device','disable_user','enable_user'}:
-            try:
-                app.operations.call('sync-vless')
-                flash('TCP 授权已生效；授权列表变化时会重新加载 TCP 服务，其他 TCP 会话可能需要重连。','info')
-            except Exception:
-                # 数据库变更已保存，但同步失败时明确报错，不提示撤销已完成。
+            if not sync_vless():
                 app.logger.error('TCP 设备凭据同步失败；数据库变更已保存')
                 abort(503)
+            flash('TCP 授权已生效；授权列表变化时会重新加载 TCP 服务，其他 TCP 会话可能需要重连。','info')
 
     def confirm_owner():
         admin = g.db.execute('SELECT * FROM admins WHERE username=?', (session['admin'],)).fetchone()
@@ -467,16 +470,17 @@ def create_app(test_config=None):
                 g.db.execute('UPDATE devices SET name=?,platform=?,client=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(*device_form(),device_id))
             elif action in ('enable','disable'):
                 g.db.execute('UPDATE devices SET enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(action=='enable',device_id))
-                if action=='disable': queue_kick(g.db,device['auth_id'])
             elif action=='rotate':
                 g.db.execute('UPDATE devices SET encrypted_password=?,encrypted_token=?,token_hash=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(*credentials(app.fernet),device_id))
-                queue_kick(g.db,device['auth_id'])
             else: abort(400)
-            save(action+'_device',device['auth_id'])
-            if action in ('disable','rotate'):
+            revoke = action in ('disable', 'rotate')
+            if revoke:
+                # 和设备更新、审计一起提交，避免同步失败或断开重试后旧授权恢复。
+                queue_kick(g.db, device['auth_id'])
                 g.db.execute('DELETE FROM client_access WHERE device_id=?',(device_id,))
                 g.db.execute('DELETE FROM client_pairings WHERE device_id=?',(device_id,))
-                g.db.commit()
+            save(action+'_device',device['auth_id'])
+            if revoke:
                 kick_feedback()
             else: flash('设备信息已更新','success')
             return redirect(url_for('device_detail',user_id=user_id,device_id=device_id))
@@ -539,6 +543,13 @@ def create_app(test_config=None):
         response.headers['Content-Disposition']='attachment; filename="'+fmt+'"'
         return response
 
+    def operations_status():
+        service = service_status()
+        service['can_sync_vless'] = (
+            bool(app.config['VLESS_PUBLIC_CONFIG']) and 'vless' in service and app.operations.can_sync_vless()
+        )
+        return service
+
     @app.route('/operations',methods=['GET','POST'])
     @login_required
     def operations():
@@ -556,17 +567,18 @@ def create_app(test_config=None):
                 save('operation','nginx_reload')
             elif operation=='sync-vless':
                 if not app.config['VLESS_PUBLIC_CONFIG']: abort(400)
-                try:
-                    result=app.operations.call('sync-vless')
-                    if not result.get('ok'): raise RuntimeError()
+                if not operations_status()['can_sync_vless']: abort(403)
+                synced = sync_vless()
+                if synced:
                     flash('TCP 授权列表已同步到 VLESS 服务','success')
-                except Exception: flash('TCP 授权同步未完成，请检查 VLESS 服务状态。','error')
-                save('sync_vless','qz-vless')
+                else:
+                    flash('TCP 授权同步未完成，请检查 VLESS 服务状态。','error')
+                save('sync_vless', 'qz-vless', 'success' if synced else 'failed')
             else: abort(400)
             return redirect(url_for('operations'))
         pending=g.db.execute('SELECT k.*,d.name FROM pending_kicks k JOIN devices d ON d.auth_id=k.auth_id ORDER BY k.created_at').fetchall()
         cache=read_client_cache(g.db, app.config.get('CLIENT_BACKUP_DIR'))
-        return render_template('operations.html',service=service_status(),pending=pending,cache=cache)
+        return render_template('operations.html',service=operations_status(),pending=pending,cache=cache)
 
     @app.get('/audit')
     @login_required

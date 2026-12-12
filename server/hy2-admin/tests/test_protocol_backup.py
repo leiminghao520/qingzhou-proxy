@@ -1,5 +1,4 @@
 import hashlib
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -27,11 +26,11 @@ def test_manifest_includes_dropins_and_skips_directories(monkeypatch, tmp_path):
     assert file in paths and folder not in paths and paths.count(file) == 1
 
 
-def test_encrypted_protocol_backup_restores_bytes(env, tmp_path):
-    tools = Path(os.environ.get('AGE_TEST_TOOLS', '/Applications/轻舟代理.app/Contents/Resources'))
+def test_encrypted_protocol_backup_restores_bytes(env, tmp_path, age_tools):
+    age, keygen = age_tools
     identity = tmp_path/'identity'
-    subprocess.run([str(tools/'age-keygen'), '-o', str(identity)], check=True, capture_output=True)
-    recipient = subprocess.check_output([str(tools/'age-keygen'), '-y', str(identity)], text=True).strip()
+    subprocess.run([keygen, '-o', str(identity)], check=True, capture_output=True)
+    recipient = subprocess.check_output([keygen, '-y', str(identity)], text=True).strip()
     with connect(env[0].config['DATABASE']) as conn:
         conn.execute("INSERT INTO settings VALUES('backup_recipient',?)", (recipient,))
     source = tmp_path/'program'; source.mkdir()
@@ -39,11 +38,11 @@ def test_encrypted_protocol_backup_restores_bytes(env, tmp_path):
     files = [tmp_path/'config.json', tmp_path/'haproxy.cfg', tmp_path/'vless.conf', tmp_path/'qz-vless-sync.timer']
     for i, path in enumerate(files): path.write_text('协议恢复内容-' + str(i))
     output = tmp_path/'backup'
-    manifest = create_backup(env[0].config['DATABASE'], source, output, str(tools/'age'), files, tmp_path)
+    manifest = create_backup(env[0].config['DATABASE'], source, output, age, files, tmp_path)
     archive = output/manifest['name']
     assert manifest['sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
     restored = tmp_path/'restored.tar'
-    subprocess.run([str(tools/'age'), '-d', '-i', str(identity), '-o', str(restored), str(archive)], check=True, capture_output=True)
+    subprocess.run([age, '-d', '-i', str(identity), '-o', str(restored), str(archive)], check=True, capture_output=True)
     with tarfile.open(restored) as bundle:
         for path in files:
             assert bundle.extractfile('config/'+str(path).lstrip('/')).read() == path.read_bytes()

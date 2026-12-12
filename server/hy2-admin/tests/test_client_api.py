@@ -4,7 +4,6 @@ import re
 import time
 from contextlib import closing
 from datetime import datetime,timedelta
-from pathlib import Path
 import pytest
 from test_app import env,user,device,post,query,subscription
 from db import connect,purge_old_data
@@ -346,12 +345,13 @@ def test_cloud_sdk_collection_and_local_fault_isolation(env,monkeypatch):
     assert data['status']['hysteria']=='unknown' and data['status']['certificate_expires'] is None
 
 
-def test_real_backup_roundtrip_retention_and_failure_atomicity(env,tmp_path,monkeypatch):
-    import os,subprocess,sqlite3,tarfile
+def test_real_backup_roundtrip_retention_and_failure_atomicity(env,tmp_path,monkeypatch,age_tools):
+    import subprocess,sqlite3,tarfile
     import backup_job
-    tools=Path(os.environ['AGE_TEST_TOOLS']);identity=tmp_path/'key'
-    subprocess.run([str(tools/'age-keygen'),'-o',str(identity)],check=True,capture_output=True)
-    public=subprocess.run([str(tools/'age-keygen'),'-y',str(identity)],check=True,capture_output=True,text=True).stdout.strip()
+    age, keygen = age_tools
+    identity=tmp_path/'key'
+    subprocess.run([keygen,'-o',str(identity)],check=True,capture_output=True)
+    public=subprocess.run([keygen,'-y',str(identity)],check=True,capture_output=True,text=True).stdout.strip()
     with closing(connect(env[0].config['DATABASE'])) as conn,conn:
         conn.execute("INSERT INTO settings VALUES('backup_recipient',?)",(public,))
     source=tmp_path/'source';source.mkdir();(source/'app.py').write_text('fixture')
@@ -361,11 +361,11 @@ def test_real_backup_roundtrip_retention_and_failure_atomicity(env,tmp_path,monk
     unit=tmp_path/'fixture.service';unit.write_text('fixture service')
     absent=tmp_path/'missing';output=tmp_path/'backups';output.mkdir()
     for i in range(1,29):(output/f'backup-202609{i:02d}T000000Z.tar.age').write_bytes(b'old')
-    manifest=backup_job.create_backup(env[0].config['DATABASE'],source,output,str(tools/'age'),(config,unit,absent),tmp_path)
+    manifest=backup_job.create_backup(env[0].config['DATABASE'],source,output,age,(config,unit,absent),tmp_path)
     assert manifest['sha256']==__import__('hashlib').sha256((output/manifest['name']).read_bytes()).hexdigest()
     assert len(list(output.glob('*.age')))<=11
     raw=tmp_path/'restored.tar'
-    subprocess.run([str(tools/'age'),'-d','-i',str(identity),'-o',str(raw),str(output/manifest['name'])],check=True,capture_output=True)
+    subprocess.run([age,'-d','-i',str(identity),'-o',str(raw),str(output/manifest['name'])],check=True,capture_output=True)
     with tarfile.open(raw) as tf:
         env_entry='config/'+str(config).lstrip('/');unit_entry='config/'+str(unit).lstrip('/')
         assert sorted(tf.getnames())==sorted([env_entry,unit_entry,'database.sqlite3','program/app.py','runtime.json'])
@@ -374,11 +374,11 @@ def test_real_backup_roundtrip_retention_and_failure_atomicity(env,tmp_path,monk
     with sqlite3.connect(restored) as conn:assert conn.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
     before=(output/'latest.json').read_bytes()
     with pytest.raises(subprocess.CalledProcessError):
-        backup_job.create_backup(env[0].config['DATABASE'],source,output,'/bin/false',work_dir=tmp_path)
+        backup_job.create_backup(env[0].config['DATABASE'],source,output,'false',work_dir=tmp_path)
     assert (output/'latest.json').read_bytes()==before and not list(output.glob('*.partial'))
     monkeypatch.setattr(backup_job.shutil,'disk_usage',lambda p:type('Disk',(),{'free':0})())
     with pytest.raises(RuntimeError,match='磁盘空间不足'):
-        backup_job.create_backup(env[0].config['DATABASE'],source,output,str(tools/'age'),work_dir=tmp_path)
+        backup_job.create_backup(env[0].config['DATABASE'],source,output,age,work_dir=tmp_path)
 
 
 def test_backup_oversize_is_not_published(env,tmp_path,monkeypatch):

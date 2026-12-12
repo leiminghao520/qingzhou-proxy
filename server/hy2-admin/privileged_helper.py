@@ -22,7 +22,6 @@ def status():
         "nginx": n.stdout.strip(),
         "auth": a.stdout.strip(),
         "generation": generation.stdout.strip() if h.returncode == 0 and generation.returncode == 0 else None,
-        "can_sync_vless": True,
         "ok": h.returncode == n.returncode == a.returncode == 0,
     }
     if vless_state is not None:

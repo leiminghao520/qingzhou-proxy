@@ -1,6 +1,8 @@
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit, unquote
 
@@ -10,6 +12,7 @@ from cryptography.fernet import Fernet
 
 import privileged_helper
 import vless_sync
+from client_api import digest, now
 from db import connect
 from subscriptions import render_subscription
 from test_app import env, user, device, post, query, subscription
@@ -111,14 +114,95 @@ def test_subscription_device_lifecycle(env, tmp_path):
     assert subscription(env, b).status_code == 404
 
 
-def test_sync_failure_reported_after_database_commit(env, tmp_path):
+def grant_client(env, d):
+    token = 'fixture-access-' + d['auth_id']
+    code = 'fixture-pairing-' + d['auth_id']
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        conn.execute('INSERT INTO client_access VALUES(?,?,?)', (digest(token), d['id'], now()))
+        conn.execute('INSERT INTO client_pairings VALUES(?,?,?)', (digest(code), d['id'], now() + 600))
+    return {'Authorization': 'Bearer ' + token}, code
+
+
+@pytest.mark.parametrize('action', ['rotate', 'disable'])
+@pytest.mark.parametrize('outcome', ['exception', 'ok_false', 'success'])
+def test_device_revocation_commits_before_tcp_sync(env, tmp_path, action, outcome):
+    u = user(env)
+    d = device(env, u['id'])
+    headers, code = grant_client(env, d)
+    other = device(env, u['id'], 'Other')
+    other_headers, other_code = grant_client(env, other)
+    client = env[0].test_client()
+    assert client.get('/api/client/v1/me', headers=headers).status_code == 200
     configure(env, tmp_path)
-    u = user(env); d = device(env, u['id'])
-    def fail(*args): raise RuntimeError('failed')
-    env[0].operations.runner = fail
-    response = post(env, f"/users/{u['id']}/devices/{d['id']}", action='disable')
-    assert response.status_code == 503 and '资料已保存，TCP 授权待同步' in response.text
-    assert query(env, 'SELECT enabled FROM devices WHERE id=?', (d['id'],))[0][0] == 0
+    observed = []
+
+    def sync(operation, payload):
+        # 独立连接必须在同步开始时就能读到整笔变更，并能获得写锁。
+        with closing(connect(env[0].config['DATABASE'])) as conn:
+            conn.execute('PRAGMA busy_timeout=0')
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT * FROM devices WHERE id=?', (d['id'],)).fetchone()
+            access = conn.execute('SELECT device_id FROM client_access').fetchall()
+            pairings = conn.execute('SELECT device_id FROM client_pairings').fetchall()
+            pending = conn.execute('SELECT auth_id FROM pending_kicks').fetchall()
+            audit = conn.execute('SELECT actor FROM audit_log WHERE action=? AND target=?',
+                                 (action + '_device', d['auth_id'])).fetchall()
+            observed.append((operation, row['enabled'], row['token_hash'] != d['token_hash'],
+                             row['encrypted_password'] != d['encrypted_password'],
+                             *[[r[0] for r in rows] for rows in (access, pairings, pending, audit)]))
+        if outcome == 'exception':
+            raise RuntimeError('同步失败')
+        return {'ok': outcome == 'success'}
+
+    env[0].operations.runner = sync
+    path = f"/users/{u['id']}/devices/{d['id']}"
+    response = post(env, path, action=action)
+    rotated = action == 'rotate'
+    assert observed == [('sync-vless', int(rotated), rotated, rotated,
+                         [other['id']], [other['id']], [d['auth_id']], ['admin'])]
+    if outcome == 'success':
+        assert response.status_code == 302
+    else:
+        assert response.status_code == 503 and '资料已保存，TCP 授权待同步' in response.text
+        assert query(env, 'SELECT auth_id FROM pending_kicks')[0][0] == d['auth_id']
+        assert post(env, '/operations', operation='retry-kicks').status_code == 302
+    assert env[3] == [d['auth_id']]
+    assert not query(env, 'SELECT * FROM pending_kicks')
+    if action == 'disable':
+        env[0].operations.runner = lambda *args: {'ok': True}
+        assert post(env, path, action='enable').status_code == 302
+    assert client.get('/api/client/v1/me', headers=headers).status_code == 401
+    assert client.post('/api/client/v1/pair', json={'code': code}).status_code == 401
+    assert client.get('/api/client/v1/me', headers=other_headers).status_code == 200
+    assert client.post('/api/client/v1/pair', json={'code': other_code}).status_code == 200
+
+
+def test_device_revocation_rolls_back_on_audit_failure(env, tmp_path):
+    d = device(env, user(env)['id'])
+    headers, code = grant_client(env, d)
+    configure(env, tmp_path)
+    env[0].operations.runner = Mock()
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        conn.execute("""CREATE TRIGGER reject_audit BEFORE INSERT ON audit_log
+                        WHEN NEW.action='rotate_device' BEGIN SELECT RAISE(ABORT, 'audit failed'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match='audit failed'):
+        post(env, f"/users/{d['user_id']}/devices/{d['id']}", action='rotate')
+    env[0].operations.runner.assert_not_called()
+    assert query(env, 'SELECT * FROM devices')[0] == d
+    assert not query(env, 'SELECT * FROM pending_kicks')
+    assert env[1].get('/api/client/v1/me', headers=headers).status_code == 200
+    assert env[1].post('/api/client/v1/pair', json={'code': code}).status_code == 200
+
+
+@pytest.mark.parametrize('failure', [subprocess.TimeoutExpired('sync-vless', 20), {'ok': False}])
+def test_manual_sync_records_failure(env, tmp_path, monkeypatch, failure):
+    configure(env, tmp_path)
+    monkeypatch.setattr(env[0].operations, 'can_sync_vless', lambda: True)
+    env[0].operations.runner = Mock(side_effect=[{'vless': 'active'}, failure, {'vless': 'active'}])
+    response = post(env, '/operations', operation='sync-vless')
+    assert response.status_code == 302
+    assert 'TCP 授权同步未完成' in env[1].get(response.location).text
+    assert query(env, "SELECT metadata FROM audit_log WHERE action='sync_vless'")[0][0] == 'failed'
 
 
 def test_edit_metadata_does_not_sync(env, tmp_path):
