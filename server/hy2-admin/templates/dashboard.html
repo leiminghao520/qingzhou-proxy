@@ -7,6 +7,7 @@
     <p class="muted">连接、用量和设备状态，一目了然。</p>
   </div>
   <div class="header-actions">
+    <a class="button secondary" href="{{ url_for('devices_page') }}">设备总览</a>
     <a class="button" href="{{ url_for('users') }}#create-user">＋ 新增用户</a>
   </div>
 </header>
@@ -36,6 +37,8 @@
     <p>数据空档不计入累计</p>
   </article>
 </div>
+{% set chart_endpoint = 'dashboard' %}
+{% set is_dashboard = true %}
 {% include '_chart.html' %}
 <div class="two-columns">
   <section class="panel">

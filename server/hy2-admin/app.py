@@ -249,7 +249,27 @@ def create_app(test_config=None):
     @app.get('/api/overview')
     @login_required
     def api_overview():
-        return dict(metrics=overview(g.db, request.args.get('period','24h')), service=service_status())
+        period = request.args.get('period', '24h')
+        if period not in ('24h', '7d', '30d'):
+            period = '24h'
+        raw_uid = request.args.get('user_id', '').strip()
+        raw_did = request.args.get('device_id', '').strip()
+        user_id = None
+        device_id = None
+        if raw_uid:
+            if not raw_uid.isdigit() or int(raw_uid) <= 0:
+                abort(400)
+            user_id = int(raw_uid)
+            user_row(user_id)
+        if raw_did:
+            if not raw_did.isdigit() or int(raw_did) <= 0:
+                abort(400)
+            device_id = int(raw_did)
+            device_row(device_id, user_id)
+        payload = {'metrics': overview(g.db, period, user_id=user_id, device_id=device_id)}
+        if user_id is None and device_id is None:
+            payload['service'] = service_status()
+        return payload
 
     @app.route('/users', methods=['GET', 'POST'])
     @login_required
@@ -282,12 +302,60 @@ def create_app(test_config=None):
         total_pages = max(1, (total_users + per_page - 1) // per_page)
         page = request.args.get('page', 1, type=int) or 1
         page = min(max(page, 1), total_pages)
-        query = 'SELECT u.*,COUNT(d.id) device_count FROM proxy_users u LEFT JOIN devices d ON d.user_id=u.id'
+        query = (
+            'SELECT u.*, COUNT(DISTINCT d.id) device_count, MAX(d.last_online_at) last_online_at, '
+            'SUM(agg.total_rx) total_rx, SUM(agg.total_tx) total_tx '
+            'FROM proxy_users u '
+            'LEFT JOIN devices d ON d.user_id=u.id '
+            'LEFT JOIN (SELECT device_id, SUM(delta_rx) total_rx, SUM(delta_tx) total_tx FROM device_samples GROUP BY device_id) agg '
+            'ON agg.device_id=d.id'
+        )
         rows = g.db.execute(query+where+' GROUP BY u.id ORDER BY u.role,u.username LIMIT ? OFFSET ?',
                             params+[per_page, (page-1)*per_page]).fetchall()
         owner_exists = bool(g.db.execute("SELECT 1 FROM proxy_users WHERE role='owner'").fetchone())
         return render_template('users.html', users=rows, q=q, status=status, owner_exists=owner_exists,
                                page=page, total_pages=total_pages, total_users=total_users)
+
+    @app.get('/devices')
+    @login_required
+    def devices_page():
+        q = request.args.get('q', '').strip()[:80]
+        status = request.args.get('status', '')
+        platform = request.args.get('platform', '')
+        clauses, params = [], []
+        if q:
+            clauses.append('(d.name LIKE ? OR d.auth_id LIKE ? OR d.note LIKE ? OR u.username LIKE ? OR u.display_name LIKE ?)')
+            params.extend(['%' + q + '%'] * 5)
+        if status == 'enabled':
+            clauses.append('d.enabled=1 AND u.enabled=1')
+        elif status == 'disabled':
+            clauses.append('(d.enabled=0 OR u.enabled=0)')
+        elif status == 'pending':
+            clauses.append('EXISTS(SELECT 1 FROM pending_kicks k WHERE k.auth_id=d.auth_id)')
+        if platform in PLATFORMS:
+            clauses.append('d.platform=?')
+            params.append(platform)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        base_from = 'FROM devices d JOIN proxy_users u ON u.id=d.user_id'
+        total_devices = g.db.execute('SELECT COUNT(*) ' + base_from + where, params).fetchone()[0]
+        per_page = 20
+        total_pages = max(1, (total_devices + per_page - 1) // per_page)
+        page = request.args.get('page', 1, type=int) or 1
+        page = min(max(page, 1), total_pages)
+        sample_info = overview(g.db)
+        rows = g.db.execute(
+            'SELECT d.*, u.username, u.display_name user_name, u.enabled user_enabled, u.role user_role, '
+            'EXISTS(SELECT 1 FROM pending_kicks k WHERE k.auth_id=d.auth_id) pending, '
+            'agg.total_rx, agg.total_tx, COALESCE(cur.online, 0) online_now '
+            + base_from +
+            ' LEFT JOIN (SELECT device_id, SUM(delta_rx) total_rx, SUM(delta_tx) total_tx FROM device_samples GROUP BY device_id) agg ON agg.device_id=d.id '
+            'LEFT JOIN device_samples cur ON cur.device_id=d.id AND cur.sample_id=(SELECT id FROM metric_samples WHERE ok=1 ORDER BY captured_at DESC LIMIT 1)'
+            + where + ' ORDER BY (d.last_online_at IS NULL), d.last_online_at DESC, d.id DESC LIMIT ? OFFSET ?',
+            params + [per_page, (page - 1) * per_page],
+        ).fetchall()
+        return render_template('devices.html', devices=rows, q=q, status=status, platform=platform,
+                               page=page, total_pages=total_pages, total_devices=total_devices,
+                               sample_fresh=sample_info['fresh'])
 
     @app.route('/users/<int:user_id>', methods=['GET','POST'])
     @login_required
@@ -317,7 +385,8 @@ def create_app(test_config=None):
         usage = {row['id']:device_usage(g.db,row['id']) for row in rows}
         logs = g.db.execute('SELECT * FROM audit_log WHERE target=? OR target IN (SELECT auth_id FROM devices WHERE user_id=?) ORDER BY id DESC LIMIT 10',(user['username'],user_id)).fetchall()
         legacy = g.db.execute('SELECT COUNT(*) count, MAX(captured_at) last FROM traffic_snapshots WHERE username=?',(user['username'],)).fetchone()
-        return render_template('user_detail.html',user=user,devices=rows,usage=usage,entries=logs,legacy=legacy,metrics=overview(g.db,user_id=user_id))
+        period = request.args.get('period', '24h')
+        return render_template('user_detail.html',user=user,devices=rows,usage=usage,entries=logs,legacy=legacy,metrics=overview(g.db,period=period,user_id=user_id))
 
     @app.post('/users/<int:user_id>/devices')
     @login_required
@@ -355,6 +424,7 @@ def create_app(test_config=None):
             return redirect(url_for('device_detail',user_id=user_id,device_id=device_id))
         kind = request.args.get('client',device['client'])
         if kind not in FORMATS: kind='hy2'
+        period = request.args.get('period', '24h')
         token = app.fernet.decrypt(device['encrypted_token']).decode()
         link = app.config['PUBLIC_BASE_URL']+'/s/'+token+'/'+FORMATS[kind][1]
         try:
@@ -364,7 +434,7 @@ def create_app(test_config=None):
         pending = g.db.execute('SELECT 1 FROM pending_kicks WHERE auth_id=?',(device['auth_id'],)).fetchone()
         return render_template('device_detail.html',device=device,kind=kind,link=link,
                                client_access_count=client_access_count,pending=pending,
-                               metrics=overview(g.db,device_id=device_id),usage=device_usage(g.db,device_id))
+                               metrics=overview(g.db,period=period,device_id=device_id),usage=device_usage(g.db,device_id))
 
     @app.get('/qr/<int:device_id>/<kind>')
     @login_required
@@ -424,9 +494,12 @@ def create_app(test_config=None):
     @login_required
     def audit_page():
         clauses,params=[],[]
-        for key in ('action','target'):
-            value=request.args.get(key,'')[:80]
-            if value: clauses.append(key+'=?'); params.append(value)
+        action_val=request.args.get('action','')[:80]
+        if action_val:
+            clauses.append('action=?'); params.append(action_val)
+        target_val=request.args.get('target','').strip()[:80]
+        if target_val:
+            clauses.append('LOWER(target) LIKE LOWER(?)'); params.append('%'+target_val+'%')
         for key,operator in (('start','>='),('end','<')):
             value=request.args.get(key,'')
             if value:

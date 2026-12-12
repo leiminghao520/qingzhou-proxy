@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block location %}设备总览{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1>设备总览</h1>
+    <p class="muted">跨用户检索所有已登记设备、在线实例与累计用量。</p>
+  </div>
+  <a class="button secondary" href="{{ url_for('users') }}#create-user">按用户新增设备</a>
+</header>
+<section class="panel">
+  <form class="filters" method="get">
+    <label class="grow">搜索设备或所属用户<input type="search" name="q" value="{{ q }}" placeholder="设备名、设备标识、用户名或备注（按 / 聚焦）"></label>
+    <label>平台<select name="platform" data-auto-submit="true"><option value="">全部平台</option>{% for p in platforms %}<option value="{{ p }}" {{ 'selected' if platform == p }}>{{ p }}</option>{% endfor %}</select></label>
+    <label>状态<select name="status" data-auto-submit="true"><option value="">全部状态</option><option value="enabled" {{ 'selected' if status == 'enabled' }}>启用</option><option value="disabled" {{ 'selected' if status == 'disabled' }}>停用</option><option value="pending" {{ 'selected' if status == 'pending' }}>待断开连接</option></select></label>
+    <button class="secondary" type="submit">筛选</button>
+    <a href="{{ url_for('devices_page') }}">重置</a>
+  </form>
+  <p class="result-count" role="status">{% if q or status or platform %}筛选结果：{% else %}全部设备：{% endif %}{{ total_devices }} 台{% if total_devices %}，第 {{ page }} / {{ total_pages }} 页{% endif %}</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">设备</th>
+          <th scope="col">所属用户</th>
+          <th scope="col">平台 / 客户端</th>
+          <th scope="col">当前在线</th>
+          <th scope="col">近 180 天流量</th>
+          <th scope="col">最近在线</th>
+          <th scope="col">状态</th>
+          <th scope="col">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in devices %}
+        <tr>
+          <td>
+            <b>{{ d.name }}</b>
+            <small class="mono">{{ d.auth_id }}</small>
+          </td>
+          <td>
+            <a href="{{ url_for('user_detail', user_id=d.user_id) }}">{{ d.user_name }}</a>
+            <small>{{ d.username }}</small>
+          </td>
+          <td>{{ d.platform or '—' }}<small>{{ clients.get(d.client, d.client) }}</small></td>
+          <td class="tabular">{{ d.online_now if sample_fresh else '—' }}</td>
+          <td class="nowrap tabular">↓ {{ d.total_rx|bytes }} · ↑ {{ d.total_tx|bytes }}</td>
+          <td class="nowrap tabular">{{ d.last_online_at|bjtime }}</td>
+          <td>
+            <span class="badge {{ 'warning' if d.pending else ('positive' if d.enabled and d.user_enabled else '') }}">
+              {{ '待断开' if d.pending else ('启用' if d.enabled and d.user_enabled else '停用') }}
+            </span>
+          </td>
+          <td><a class="nowrap" href="{{ url_for('device_detail', user_id=d.user_id, device_id=d.id) }}">订阅与管理 →</a></td>
+        </tr>
+        {% else %}
+        <tr><td class="empty" colspan="8">{{ '没有找到匹配设备' if q or status or platform else '还没有登记任何设备，请先进入用户详情添加设备。' }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if total_pages > 1 %}
+  <nav class="pagination" aria-label="设备列表分页">
+    {% if page > 1 %}<a href="{{ url_for('devices_page', q=q, status=status, platform=platform, page=page-1) }}" rel="prev">← 上一页</a>{% else %}<span class="disabled" aria-disabled="true">← 上一页</span>{% endif %}
+    <span aria-current="page">第 {{ page }} / {{ total_pages }} 页</span>
+    {% if page < total_pages %}<a href="{{ url_for('devices_page', q=q, status=status, platform=platform, page=page+1) }}" rel="next">下一页 →</a>{% else %}<span class="disabled" aria-disabled="true">下一页 →</span>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

@@ -338,6 +338,34 @@ def test_subscription_output_snapshots():
         assert hashlib.sha256(body.encode()).hexdigest() == digest
 
 
+def test_devices_page_scoped_overview_fuzzy_audit(env):
+    u1 = user(env, 'alice')
+    u2 = user(env, 'bob')
+    d1 = device(env, u1['id'], name='MacBookPro', client='mihomo')
+    d2 = device(env, u2['id'], name='PixelPhone', client='hy2')
+    with closing(connect(env[0].config['DATABASE'])) as conn, conn:
+        from metrics import utcnow
+        start = utcnow() - timedelta(minutes=3)
+        record_sample(conn, {d1['auth_id']: {'tx': 100, 'rx': 200}, d2['auth_id']: {'tx': 50, 'rx': 80}}, {d1['auth_id']: 1}, 'g1', start)
+        record_sample(conn, {d1['auth_id']: {'tx': 300, 'rx': 600}, d2['auth_id']: {'tx': 90, 'rx': 160}}, {d1['auth_id']: 1}, 'g1', start + timedelta(minutes=1))
+
+    # 全局设备页、筛选与模糊匹配
+    res = env[1].get('/devices?q=MacBook')
+    assert res.status_code == 200 and b'MacBookPro' in res.data and b'PixelPhone' not in res.data
+    assert b'400.0 B' in res.data
+    assert env[1].get('/devices?status=enabled&platform=iOS+%2F+iPadOS').status_code == 200
+    assert b'400.0 B' in env[1].get('/users').data
+
+    # 作用域流量 API 校验
+    assert env[1].get(f"/api/overview?period=7d&user_id={u1['id']}").json['metrics']['rx'] == 400
+    assert env[1].get(f"/api/overview?period=30d&device_id={d2['id']}").json['metrics']['rx'] == 80
+    assert env[1].get('/api/overview?user_id=bad').status_code == 400
+    assert env[1].get('/api/overview?device_id=99999').status_code == 404
+
+    # 审计目标模糊筛选
+    assert b'alice' in env[1].get('/audit?target=LIC').data
+
+
 @pytest.mark.parametrize('fmt', ['qingzhou.json', 'hy2.txt', 'shadowrocket.conf',
                                   'shadowrocket-full.conf', 'mihomo.yaml', 'sing-box.json'])
 def test_subscription_reports_only_own_observed_usage(env, fmt):

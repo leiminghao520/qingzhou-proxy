@@ -22,13 +22,14 @@
     {% for endpoint, label, icon in [
       ('dashboard', '运行概览', '◫'),
       ('users', '用户管理', '◎'),
+      ('devices_page', '设备总览', '▣'),
       ('operations', '服务运维', '◇'),
       ('audit_page', '操作记录', '☷'),
       ('security', '安全设置', '⚿')
     ] %}
     {% set is_active = request.endpoint == endpoint
       or (endpoint == 'users' and request.endpoint == 'user_detail')
-      or (endpoint == 'users' and request.endpoint in ['device_detail', 'client_api.pair_create']) %}
+      or (endpoint == 'devices_page' and request.endpoint in ['device_detail', 'client_api.pair_create']) %}
     <a href="{{ url_for(endpoint) }}" class="{{ 'active' if is_active else '' }}" {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>
       <span aria-hidden="true">{{ icon }}</span>{{ label }}
     </a>

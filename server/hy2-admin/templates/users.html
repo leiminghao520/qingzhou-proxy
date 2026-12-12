@@ -23,6 +23,8 @@
           <th scope="col">用户</th>
           <th scope="col">角色</th>
           <th scope="col">设备</th>
+          <th scope="col">近 180 天流量</th>
+          <th scope="col">最近活跃</th>
           <th scope="col">状态</th>
           <th scope="col">操作</th>
         </tr>
@@ -33,11 +35,13 @@
           <td><b>{{ user.display_name }}</b><small>{{ user.username }}</small></td>
           <td><span class="badge">{{ 'Owner' if user.role == 'owner' else '普通用户' }}</span></td>
           <td class="tabular">{{ user.device_count }}</td>
+          <td class="nowrap tabular">↓ {{ user.total_rx|bytes }} · ↑ {{ user.total_tx|bytes }}</td>
+          <td class="nowrap tabular">{{ user.last_online_at|bjtime }}</td>
           <td><span class="badge {{ 'positive' if user.enabled else '' }}">{{ '启用' if user.enabled else '停用' }}</span></td>
           <td><a class="nowrap" href="{{ url_for('user_detail', user_id=user.id) }}">管理 →</a></td>
         </tr>
         {% else %}
-        <tr><td class="empty" colspan="5">{{ '没有找到匹配用户' if q or status else '尚无用户，请在下方创建第一个账号。' }}</td></tr>
+        <tr><td class="empty" colspan="7">{{ '没有找到匹配用户' if q or status else '尚无用户，请在下方创建第一个账号。' }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

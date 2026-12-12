@@ -74,6 +74,10 @@
     <p class="notice warning">设备或所属用户已停用，订阅不可获取。启用后再导入。</p>
   {% endif %}
 </section>
+{% set chart_endpoint = 'device_detail' %}
+{% set chart_params = {'user_id': device.user_id, 'device_id': device.id} %}
+{% set chart_scope_query = 'device_id=' ~ device.id %}
+{% include '_chart.html' %}
 <section class="panel">
   <h2>设备资料</h2>
   <form class="form-grid" method="post">
