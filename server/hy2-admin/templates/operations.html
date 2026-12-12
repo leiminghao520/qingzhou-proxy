@@ -23,6 +23,9 @@
     {% endif %}
   </div>
   {{ service_cards(service) }}
+  {% if hy2_tuning_info and hy2_tuning_info.ports %}
+  <p class="muted">HY2 端口跳跃：<span class="mono">{{ hy2_tuning_info.ports }}</span>{% if hy2_tuning_info.up or hy2_tuning_info.down %} · 带宽提示 ↑{{ hy2_tuning_info.up or '—' }} / ↓{{ hy2_tuning_info.down or '—' }} Mbps{% endif %}</p>
+  {% endif %}
 </section>
 
 <div class="two-columns">

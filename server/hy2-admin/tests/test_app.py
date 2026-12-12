@@ -338,6 +338,21 @@ def test_subscription_output_snapshots():
         assert hashlib.sha256(body.encode()).hexdigest() == digest
 
 
+def test_hy2_tuning():
+    from subscriptions import hy2_tuning, render_subscription
+    assert hy2_tuning('', '', '') is None
+    with pytest.raises(ValueError):
+        hy2_tuning('99999', '', '')
+    with pytest.raises(ValueError):
+        hy2_tuning('40000-49999', '0', '')
+    tuning = hy2_tuning('40000-49999', '50', '200')
+    assert tuning == {'ports': '40000-49999', 'up': 50, 'down': 200}
+    hy2_uri = render_subscription('hy2', 'alice', 'proxy.example', 443, 'sec', tuning=tuning)
+    assert 'mport=40000-49999' in hy2_uri and 'upmbps=50' in hy2_uri and 'downmbps=200' in hy2_uri
+    sb = json.loads(render_subscription('sing-box', 'alice', 'proxy.example', 443, 'sec', tuning=tuning))
+    assert 'server_port' not in sb['outbounds'][0] and sb['outbounds'][0]['server_ports'] == ['40000:49999']
+
+
 def test_devices_page_scoped_overview_fuzzy_audit(env):
     u1 = user(env, 'alice')
     u2 = user(env, 'bob')

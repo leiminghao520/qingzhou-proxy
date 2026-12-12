@@ -14,7 +14,7 @@ import qrcode
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, send_file, session, url_for
 
 from config import (
-    DATABASE, ENCRYPTION_KEY, HELPER_PATH,
+    DATABASE, ENCRYPTION_KEY, HELPER_PATH, HY2_DOWN_MBPS, HY2_HOP_PORTS, HY2_UP_MBPS,
     LOGIN_LIMIT, LOGIN_WINDOW_SECONDS, PUBLIC_BASE_URL, SECRET_KEY, SERVER_NAME,
     SERVER_PORT, SESSION_COOKIE_SECURE, SITE_LABEL, STATS_SECRET, STATS_URL,
 )
@@ -23,7 +23,7 @@ from devices import create_device, credentials, queue_kick, retry_kicks
 from helper import OperationsHelper
 from metrics import overview, device_usage
 from security import LoginLimiter, PH, csrf_token, login_required, make_fernet, require_csrf, valid_totp
-from subscriptions import render_subscription
+from subscriptions import hy2_tuning, render_subscription
 from vless import node as vless_node, public_settings, uri as vless_uri
 
 FORMATS = {
@@ -91,6 +91,8 @@ def create_app(test_config=None):
         STATS_URL=STATS_URL, STATS_SECRET=STATS_SECRET, HELPER_PATH=HELPER_PATH, MAX_CONTENT_LENGTH=16384)
     app.config.update(test_config or {})
     app.config.setdefault('VLESS_PUBLIC_CONFIG', os.environ.get('HY2_VLESS_PUBLIC_CONFIG'))
+    # 启动时校验 HY2 传输调优，配置错误直接拒绝启动，避免下发无效订阅。
+    app.config.setdefault('HY2_TUNING', hy2_tuning(HY2_HOP_PORTS, HY2_UP_MBPS, HY2_DOWN_MBPS))
     if not app.config['SECRET_KEY']:
         raise RuntimeError('HY2_SECRET_KEY is required')
     app.fernet = make_fernet(app.config['ENCRYPTION_KEY'])
@@ -133,6 +135,7 @@ def create_app(test_config=None):
             actions=ACTIONS,
             vless_enabled=bool(app.config.get('VLESS_PUBLIC_CONFIG')),
             site_label=app.config.get('SITE_LABEL') or app.config['SERVER_NAME_VALUE'],
+            hy2_tuning_info=app.config.get('HY2_TUNING'),
         )
 
     @app.template_filter('bytes')
@@ -505,7 +508,7 @@ def create_app(test_config=None):
         password = app.fernet.decrypt(row['encrypted_password']).decode()
         tcp_node = vless_node(public_settings(app.config['VLESS_PUBLIC_CONFIG']), row['auth_id'], password, row['name'])
         body = render_subscription(kind,row['auth_id'],app.config['SERVER_NAME_VALUE'],app.config['SERVER_PORT'],
-                                   password,display_name=row['name'],vless=tcp_node)
+                                   password,display_name=row['name'],vless=tcp_node,tuning=app.config['HY2_TUNING'])
         response=make_response(body)
         response.headers['Content-Type']={'qingzhou':'application/json; charset=utf-8','sing-box':'application/json; charset=utf-8','mihomo':'application/yaml; charset=utf-8'}.get(kind,'text/plain; charset=utf-8')
         # 仅返回当前设备留存的已观测用量；缺失采样不补零，也不虚构配额或到期时间。

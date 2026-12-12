@@ -68,6 +68,7 @@
     <div id="service-cards">{{ service_cards(service) }}</div>
     <p class="muted">
       设备日常变更无需重启 Hysteria 服务。
+      {% if hy2_tuning_info and hy2_tuning_info.ports %} · 已启用端口跳跃 <span class="mono">{{ hy2_tuning_info.ports }}</span>{% endif %}
     </p>
   </section>
 </div>

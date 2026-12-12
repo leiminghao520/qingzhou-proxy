@@ -75,6 +75,9 @@
       <div class="vless-preview-body">
         <div class="kv-list">
           <div class="kv-row"><span>主通道 (Hysteria 2)</span><strong class="mono">{{ config.SERVER_NAME_VALUE }}:{{ config.SERVER_PORT }}</strong></div>
+          {% if hy2_tuning_info and hy2_tuning_info.ports %}
+          <div class="kv-row"><span>端口跳跃范围</span><strong class="mono">{{ hy2_tuning_info.ports }}</strong></div>
+          {% endif %}
           {% if vless_info %}
           <div class="kv-row"><span>备用通道 (VLESS Reality TCP)</span><strong class="mono">{{ vless_info.server }}:{{ vless_info.port }} · SNI {{ vless_info.server_name }}</strong></div>
           {% endif %}
