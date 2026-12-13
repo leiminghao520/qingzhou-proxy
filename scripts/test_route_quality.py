@@ -40,3 +40,19 @@ class TestQuality(unittest.TestCase):
         self.assertEqual(data["缺口"]["已取消"], 1)
         self.assertEqual(data["分组"][0]["成功耗时中位毫秒"], 2000)
         self.assertEqual(data["分组"][0]["线路"], "未知")
+
+    def test_warning(self):
+        sample = dict(
+            category="probe",
+            time=100,
+            node="a",
+            network="work",
+            service="https",
+            outcome="succeeded",
+            latency_ms=80,
+        )
+        rows = [sample] * 10 + [dict(sample, latency_ms=180)] * 10 + [dict(sample, node="b")] * 8
+        r = report(rows)
+        self.assertEqual(len(r["延迟恶化"]), 1)
+        self.assertEqual(r["同场景对比"][0]["中位毫秒"], 80)
+        self.assertFalse(report([dict(x, network=None) for x in rows])["同场景对比"])

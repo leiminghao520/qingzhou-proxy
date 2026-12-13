@@ -49,11 +49,38 @@ extension AppModel {
         default:return WakeRecoveryError(.unverified)
         }
     }
+    func recordObservations(_ rows: [RouteObservation]) {
+        let folder = directory
+        Task { [weak self] in
+            do {
+                try await RouteJournal.shared.append(rows, directory: folder)
+            } catch {
+                self?.log("线路统计未写入，连接状态不受影响")
+            }
+        }
+    }
+
+    private var observedRoute: UUID? {
+        guard state.mode != .direct, let tag = CoreAPIClient.actualTag(proxyInfo), tag.hasPrefix("node-") else { return nil }
+        return UUID(uuidString: String(tag.dropFirst(5)))
+    }
+
     func beginWakeRecovery() {
         guard let intent=wakeIntent,!wakeRecovery.active,!healthPower.suspended,healthDisplayAwake() else{return}
         if !routineRecovery {recordEvent(.network,.changed,.systemWake,recoveryID:intent.id,originalSessionID:intent.session)}
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        let startingNode = observedRoute
+        let networkAtStart = officeNetworkID
+        let network = RouteObservation.networkLabel(profile: currentProfileID)
+        let kind = routineRecovery ? "routineResult" : "wakeResult"
         wakeRecovery.changed={ [weak self] status,id in
             guard let self else{return}
+            if id == intent.id, status.phase == .recovered || status.phase == .manual {
+                let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - startUptime) * 1000))
+                let stable = networkAtStart == self.officeNetworkID && network == RouteObservation.networkLabel(profile: self.currentProfileID)
+                let node = stable && startingNode == self.observedRoute ? startingNode : nil
+                self.recordObservations([RouteObservation(time: self.dependencies.now(), node: node, network: stable ? network : nil, kind: kind, success: status.phase == .recovered, elapsed: elapsed, failure: status.reason?.rawValue)])
+            }
             self.wakeRecoveryStatus=status
             let reason:NetworkEventReason
             switch status.phase {

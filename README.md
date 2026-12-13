@@ -225,3 +225,9 @@ bash scripts/optimization-benchmark.sh
 ### 只读线路复盘
 
 `python3 scripts/route_quality.py` 读取本机 network-events.jsonl，按上海时间段汇总唤醒终态，取消与缺编号单列。缺节点的历史事件不能推断线路，重试耗时不等于完整中断时长。也可指定脱敏 JSONL 路径，每行含 category=probe、ISO time、node、network、service、outcome（succeeded 或 failed）和可选 latency_ms。节点等标签仅在本次运行中匿名编号。成功带耗时样本达到 20 个才显示 P95。全程不主动探测、断网或切换线路。
+
+### 本机匿名观测
+
+新版在一次完整 HTTPS 测速通过原有状态校验后追加探测记录。唤醒和日常恢复的成功、手动处理终态另外计时。未确认实际出站节点、恢复中更换线路或路由信息缺失时不猜测身份。网络标识使用配置标识、默认 IPv4 出口和网关的组合摘要，不读取 Wi-Fi 名称，不区分使用同一网关和出口的不同场所。测速及恢复沿用已有触发时机，不增加主动检测或切换。
+
+本机 route-observations.jsonl 最多保留 8000 条，按网络、目标及时段比较。连续两组各十次观测，每组至少六条有效耗时，最近中位数上升超过 50% 且至少增加 50 毫秒才标记延迟恶化。至少两条线路各有五次观测、近期有效耗时占比达到 80% 才给出优先复测建议。诊断输出仅含本次匿名编号，旧唤醒事件和新计时数据不可相加。导出时用 `python3 scripts/route_quality.py > 新报告.json`，避免分享原始日志。

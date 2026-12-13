@@ -466,6 +466,9 @@ import QingzhouKit
     }
     func cancelMeasurement(){if measuring {measurementCancelling=true;measurementProgress="正在取消检测并清理"};measurementTask?.cancel()}
     private func performMeasurement(_ nodes:[Node],snapshot:AppState,measurementEpoch:UUID,measurementProfile:UUID?,invalidation:Date,live:Bool,initialClient:CoreAPIClient?) async {
+        let networkAtStart = officeNetworkID
+        let networkLabel = RouteObservation.networkLabel(profile: measurementProfile)
+        var checked: [RouteObservation] = []
         var client=initialClient;var result=snapshot
         defer{measurementCancelling=false;measuring=false;measurementProgress="";measurementTask=nil}
         do {
@@ -488,9 +491,15 @@ import QingzhouKit
                     }
                 }}
                 for _ in 0..<min(4,nodes.count){enqueue()}
-                while let (id,measurement)=await group.next(){if Task.isCancelled{group.cancelAll();break};result.latency[id.uuidString]=measurement;completed+=1;measurementProgress="HTTPS 延迟 \(completed)/\(nodes.count)";if next<nodes.count{enqueue()}}
+                while let (id,measurement)=await group.next(){if Task.isCancelled{group.cancelAll();break};result.latency[id.uuidString]=measurement
+                    checked.append(RouteObservation(time: measurement.testedAt, node: id, network: networkLabel, kind: "probe", success: measurement.milliseconds != nil, elapsed: measurement.milliseconds))
+                    completed+=1;measurementProgress="HTTPS 延迟 \(completed)/\(nodes.count)";if next<nodes.count{enqueue()}}
             }
-            if !Task.isCancelled,epoch==measurementEpoch,currentProfileID==measurementProfile,latencyInvalidatedAt==invalidation {latencyClock=Date();try persist(result);log("HTTPS 延迟检测完成")}
+            if !Task.isCancelled,epoch==measurementEpoch,currentProfileID==measurementProfile,latencyInvalidatedAt==invalidation {latencyClock=Date();try persist(result);log("HTTPS 延迟检测完成")
+                if networkAtStart == officeNetworkID, networkLabel == RouteObservation.networkLabel(profile: measurementProfile) {
+                    recordObservations(checked)
+                }
+            }
         }catch{if !Task.isCancelled{report(error)}}
         if !live {if let client{await client.shutdown()};await temporaryCore?.stop();temporaryAPI=nil;temporaryCore=nil}
     }
