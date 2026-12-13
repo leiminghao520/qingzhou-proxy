@@ -221,3 +221,7 @@ bash scripts/optimization-benchmark.sh
 诊断提供综合检查、目标路径和事件时间线。诊断会话可取消，DNS 同步调用使用两个共享槽位；取消或超时不关闭代理控制通道。配置历史默认开启，独立加密保存单份配置及必要凭据；恢复前预览差异，当前运行配置需确认重连，恢复后暂停订阅和远程规则自动更新。网络事件按会话与原因记录，独立发布、有界写入并提供脱敏导出。
 
 运行 `bash scripts/diagnostics-history-events-checks.sh`、`bash scripts/diagnostic-ui-checks.sh`、`bash scripts/diagnostic-feature-coverage.sh` 和 `python3 scripts/diagnostic-feature-mutations.py` 获取隔离证据。历史格式、事务崩溃对账、故障修复方式及质量门禁限制见[候选验收记录](docs/verification-diagnostics-history-events.md)。候选构建不代表已安装版本或真实企业网络已验收。
+
+### 只读线路复盘
+
+`python3 scripts/route_quality.py` 读取本机 network-events.jsonl，按上海时间段汇总唤醒终态，取消与缺编号单列。缺节点的历史事件不能推断线路，重试耗时不等于完整中断时长。也可指定脱敏 JSONL 路径，每行含 category=probe、ISO time、node、network、service、outcome（succeeded 或 failed）和可选 latency_ms。节点等标签仅在本次运行中匿名编号。成功带耗时样本达到 20 个才显示 P95。全程不主动探测、断网或切换线路。
